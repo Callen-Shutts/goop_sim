@@ -5,6 +5,7 @@ Roguelike chemical-engineering game with an HMI/SCADA look, in Python + pygame-c
 - `docs/DESIGN.md`: game concept, decisions made, open questions
 - `docs/ARCHITECTURE.md`: layers, modules, how to extend
 - `docs/sessions/`: one summary log per working session. Add a new file each session, named by date.
+- `docs/SUMMARY.md`: detailed summary of the solver, store, economy and all recent work
 - `docs/BEATABILITY.md`: how every level is proven beatable (`tools/beatability.py`, `tests/test_beatability.py`)
 
 ## Commands
