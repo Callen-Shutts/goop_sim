@@ -2,7 +2,8 @@ import random
 
 import pytest
 
-from goop_sim.content.equipment import Namer, level_grant, make_pump, price_of, shop_offers, starting_hand
+from goop_sim.content.equipment import Namer, level_grant, make_pump, price_of, starting_hand
+from goop_sim.content.store import stock_store
 from goop_sim.run.contract import MAX_YIELD_SHARE, make_contract, settle
 from goop_sim.run.state import RESTARTS, START_MONEY, RunState
 from goop_sim.sim.chemistry import generate_chemistry, parse
@@ -26,6 +27,9 @@ def test_each_step_builds_on_what_the_plant_already_makes():
     for seed in SEEDS:
         chem = generate_chemistry(random.Random(seed))
         assert sum(chem.feed.values()) == pytest.approx(1.0)
+        # Nothing in the feed is inert: an unreacted feed species would ride into the first
+        # product, and the starting column could send it out with the product (unbeatable).
+        assert set(chem.feed) <= set(chem.chain[0].reactants)
         known = list(chem.feed)
         made = []
         for level, reaction in enumerate(chem.chain, start=1):
@@ -78,19 +82,16 @@ def test_starting_hand_can_make_the_first_product():
             assert set(sep.top) == set(chem.all_species)
 
 
-def test_every_new_reaction_comes_with_a_column_that_can_purify_it():
+def test_starting_hand_is_lean_and_can_meet_contract_1():
+    from goop_sim.content import solver
+
+    extra = 0
     for seed in SEEDS:
-        rng = random.Random(seed)
-        chem = generate_chemistry(rng)
-        namer = Namer()
-        columns = [[e for e in starting_hand(rng, chem, namer) if isinstance(e, Separator)]]
-        for level in range(2, len(chem.chain) + 1):
-            columns.append([e for e in level_grant(rng, chem, namer, level) if isinstance(e, Separator)])
-        for reaction, options in zip(chem.chain, columns):
-            product = next(iter(reaction.products))
-            assert any(
-                all((c.top[product] > 0.5) != (c.top[r] > 0.5) for r in reaction.reactants) for c in options
-            ), (seed, reaction.label)
+        run = RunState(seed=seed)
+        assert len(run.inventory) in (6, 7)  # 7 when the dealt column wasn't enough (a free fix)
+        extra += len(run.inventory) == 7
+        assert solver.first_unmet(run.owned, run.chem, run.contract) is None
+    assert extra <= len(SEEDS) // 10  # the dealt hand nearly always does it alone
 
 
 def test_dealt_pumps_have_a_tunable_range():
@@ -120,19 +121,18 @@ def test_better_stats_cost_more():
     assert price_of(sharp) > price_of(dull)
 
 
-def test_grant_and_shop_only_use_known_reactions():
+def test_grant_and_store_only_use_known_reactions():
     rng = random.Random(2)
     chem = generate_chemistry(rng)
     namer = Namer()
-    reactor, column = level_grant(rng, chem, namer, 2)
+    (reactor,) = level_grant(rng, chem, namer, 2)  # the new reaction's reactor, nothing else
     assert reactor.reaction is chem.chain[1]
-    assert isinstance(column, Separator)
     assert level_grant(rng, chem, namer, 1) == []
     assert level_grant(rng, chem, namer, len(chem.chain) + 1) == []
-    for _ in range(20):
-        for eq in shop_offers(rng, chem, namer, 2):
-            if isinstance(eq, Reactor):
-                assert eq.reaction in chem.chain[:2]
+    for _ in range(40):
+        for offer in stock_store(rng, chem, namer, 2, None, []):
+            if isinstance(offer.item, Reactor):
+                assert offer.item.reaction in chem.chain[:2]
 
 
 # -- contracts and money --------------------------------------------------------------
@@ -158,7 +158,8 @@ def test_contracts_escalate_and_stay_achievable():
             assert len(set(species)) == len(species)
             assert all(s in chem.species[len(chem.feed) :] for s in species)  # only products, never feed or waste
             cost = sum(o.quantity_gal * chem.feed_per_gal(o.species) for o in c.orders)
-            rounding = sum(50 * chem.feed_per_gal(o.species) for o in c.orders)  # quantities round to 100 gal
+            # quantities round to 100 gal, with a 100 gal minimum per order
+            rounding = sum((100 if o.quantity_gal <= 100 else 50) * chem.feed_per_gal(o.species) for o in c.orders)
             assert cost <= MAX_YIELD_SHARE * c.feed.total() * 1.1 + rounding
 
 
@@ -233,7 +234,7 @@ def test_run_meets_contract_and_gets_paid():
     payout = run.complete_contract()
     assert payout.purity_bonus > 0  # 100% pure product
     assert run.money == START_MONEY + payout.total
-    assert len(run.offers) == 6
+    assert [o.slot for o in run.offers] == ["contract", "plant", "wildcard"]
 
 
 def test_fees_survive_restarts():
@@ -257,27 +258,6 @@ def test_restarts_restock_and_run_out():
 
 
 # -- store -------------------------------------------------------------------------------
-
-
-def test_buying_and_rerolling():
-    run = RunState(seed=4)
-    deliver_all(run)
-    run.complete_contract()
-    run.money = 10_000
-    item = run.offers[0]
-    cost = price_of(item)
-    assert run.buy(item)
-    assert item in run.inventory and item not in run.offers
-    assert run.money == 10_000 - cost
-    assert not run.buy(item)  # already bought
-
-    run.money = 0
-    assert not run.buy(run.offers[0])
-    assert not run.reroll()
-    run.money = 1000
-    first_cost = run.reroll_cost
-    assert run.reroll()
-    assert run.money == 1000 - first_cost and run.reroll_cost > first_cost
 
 
 def test_advance_keeps_the_plant_and_restocks():
@@ -321,3 +301,28 @@ def test_product_outlets_are_added_as_contracts_grow():
         assert all(o in run.net.equipment for o in run.products)
         assert [o.spec for o in run.products] == [order.spec for order in run.contract.orders]
     assert len(run.products) >= 2 and run.products[1].name == "PRODUCT 2"
+
+
+def test_next_contract_feed_is_sized_in_the_background():
+    """Opening the store doesn't wait for feed sizing: it runs in a thread, the store applies it
+    when done, and advance() waits for it."""
+    run = RunState(seed=3)
+    run.money = 10**9
+    run.complete_contract()
+    nxt = run.next_contract
+    run.settle_feed(wait=True)
+    assert not run.feed_pending
+    assert nxt.rolled_feed is not None and nxt.feed.total() >= nxt.rolled_feed.total() - 1
+
+
+def test_a_reroll_supersedes_the_earlier_feed_sizing():
+    run = RunState(seed=5)
+    run.money = 10**9
+    run.complete_contract()
+    first = run._feed_job
+    run.reroll()
+    assert first["cancel"].is_set()
+    assert run._feed_job is not first
+    run.advance(run.grant)  # waits for the latest sizing and starts the contract with it
+    assert run._feed_job is None
+    assert run.contract.feed.total() > 0

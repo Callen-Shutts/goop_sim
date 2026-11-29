@@ -1,31 +1,44 @@
-"""Automatic plant layout ("tidy"): turn a hand-built tangle into left-to-right columns.
+"""Automatic plant layout ("tidy"): the flowsheet laid out so liquid runs left to right.
 
-A simple layered (Sugiyama-style) layout:
+A layered (Sugiyama-style) layout in world coordinates (the canvas scrolls and zooms, so it
+is not squeezed to fit the screen):
 
-1. Recycle pipes are found with a depth-first search from FEED and ignored while layering, so
-   the rest of the plant is a DAG.
-2. Each unit goes in the column of its longest path from a source. FEED keeps column 0 and the
-   outlets (PRODUCT, WASTE) the last column; both keep their positions, since they are fixed.
-3. Columns are spread evenly between FEED and the outlets.
-4. Inside each column, units are moved to line their in port up with the out port feeding them
-   (so pipes in series are straight), sorted by that height, and pushed apart so none overlap.
-   A second pass from the right places units nothing feeds next to what they feed.
+1. Recycle pipes are found with a depth-first search from FEED and set aside, so the rest of
+   the plant is a DAG. Recycles are drawn as loops back under the plant.
+2. Each unit goes in the column of its longest path from FEED: FEED alone in the first column,
+   the outlets (PRODUCT..., WASTE) together in the last, so every other pipe points right.
+3. A pipe that skips columns gets a placeholder in each column it passes, which reserves a
+   lane so no unit is placed on top of it.
+4. Columns are spaced by their widths plus room for the pipes' vertical legs between them.
+5. Inside each column, units line their in port up with the out port feeding them (so units
+   in series sit on one straight line), keep that order, and are pushed apart around those
+   heights without overlapping tags or readouts. A pass from the right places units that
+   nothing feeds next to what they feed.
 
-Units with no pipes at all are parked in a row along the top of the canvas.
+Units with no pipes are parked in a row above the plant.
 """
-
-import pygame
 
 from goop_sim.sim.equipment import Equipment, Feed, Outlet
 from goop_sim.sim.network import Network, Port
 from goop_sim.ui.geometry import GRID, port_pos, size_of
 
-V_GAP = 50  # between one unit's readouts and the next unit's tag in a column
 TAG_ROOM = 24  # the name tag drawn above a unit
 READOUT_ROOM = 48  # value boxes drawn below a unit
-PARK_GAP = 30
-MIN_COL_GAP = 30
-GAP = READOUT_ROOM + V_GAP // 2 + TAG_ROOM  # edge to edge between units stacked in a column
+UNIT_GAP = 26  # between one unit's readouts and the next unit's tag
+LANE_ROOM = 9  # half-height reserved for a pipe passing through a column
+COL_GAP = 90  # between columns, plus PIPE_ROOM for each pipe leaving the column
+PIPE_ROOM = 14
+MAX_COL_GAP = 220
+PARK_GAP = 40
+
+
+class _Lane:
+    """Placeholder for a pipe passing through a column."""
+
+    fixed = False
+
+    def __init__(self, pipe, k):
+        self.pipe, self.k = pipe, k
 
 
 def _port_dy(port: Port) -> int:
@@ -33,7 +46,19 @@ def _port_dy(port: Port) -> int:
     return port_pos(port, (0, 0))[1]
 
 
-def _back_edges(net: Network) -> set:
+def _extent(node) -> tuple[float, float]:
+    """(above, below) the node's center, including tag and readouts."""
+    if isinstance(node, _Lane):
+        return LANE_ROOM, LANE_ROOM
+    h = size_of(node)[1]
+    return h / 2 + TAG_ROOM, h / 2 + READOUT_ROOM
+
+
+def _gap(a, b) -> float:
+    return UNIT_GAP if not isinstance(a, _Lane) and not isinstance(b, _Lane) else 6
+
+
+def back_edges(net: Network) -> set:
     """Pipes that close a loop, found by DFS from FEED first (so recycles point backward)."""
     succ = {eq: [] for eq in net.equipment}
     for pipe in net.pipes:
@@ -52,15 +77,14 @@ def _back_edges(net: Network) -> set:
                 visit(nxt)
         state[eq] = "done"
 
-    roots = sorted(net.equipment, key=lambda e: not isinstance(e, Feed))
-    for eq in roots:
+    for eq in sorted(net.equipment, key=lambda e: not isinstance(e, Feed)):
         if eq not in state:
             visit(eq)
     return back
 
 
-def _layers(net: Network, units: list[Equipment], forward: list) -> dict[Equipment, int]:
-    """Longest path from a source over forward pipes. Only FEED sits in column 0."""
+def _layers(units: list[Equipment], forward: list) -> dict[Equipment, int]:
+    """Longest path over forward pipes. Only FEED sits in column 0; outlets share the last."""
     preds = {eq: [p.out.equipment for p in forward if p.into.equipment is eq] for eq in units}
     layer: dict[Equipment, int] = {}
 
@@ -73,129 +97,143 @@ def _layers(net: Network, units: list[Equipment], forward: list) -> dict[Equipme
 
     for eq in units:
         depth(eq)
-    inner = [layer[eq] for eq in units if not isinstance(eq, (Feed, Outlet))]
-    last = max(inner, default=0) + 1
+    last = max([layer[eq] for eq in units if not isinstance(eq, (Feed, Outlet))], default=0) + 1
     for eq in units:
         if isinstance(eq, Outlet):
             layer[eq] = last
     return layer
 
 
-def _spread(items, top: float, bottom: float) -> dict:
-    """items: [(eq, desired_y, height)] in order. Push apart by V_GAP, keeping within [top, bottom]
-    when they fit (if not, they run off the bottom rather than the top)."""
-    ys = []
-    for i, (_eq, want, h) in enumerate(items):
-        y = max(want, top + h / 2)
-        if i:
-            y = max(y, ys[-1] + items[i - 1][2] / 2 + GAP + h / 2)
-        ys.append(y)
-    for i in range(len(items) - 1, -1, -1):
-        h = items[i][2]
-        limit = bottom - h / 2 if i == len(items) - 1 else ys[i + 1] - items[i + 1][2] / 2 - GAP - h / 2
-        ys[i] = min(ys[i], limit)
-    for i, (_eq, _want, h) in enumerate(items):
-        floor = top + h / 2 if i == 0 else ys[i - 1] + items[i - 1][2] / 2 + GAP + h / 2
-        ys[i] = max(ys[i], floor)
-    return {eq: y for (eq, _w, _h), y in zip(items, ys)}
+def _spread(items) -> dict:
+    """items: [(node, desired_y)] in top-to-bottom order. Positions as close to the desired
+    heights as possible without overlap: overlapping runs merge into blocks centered on their
+    members' wishes (pool adjacent violators)."""
+    offs = [0.0]  # each item's offset from the first item when packed tight
+    for i in range(1, len(items)):
+        prev, cur = items[i - 1][0], items[i][0]
+        offs.append(offs[-1] + _extent(prev)[1] + _extent(cur)[0] + _gap(prev, cur))
+    blocks = []  # [first index, last index, y of first item]
+    for i in range(len(items)):
+        blocks.append([i, i, items[i][1]])
+        while len(blocks) > 1:
+            a, b = blocks[-2], blocks[-1]
+            a_last_y = a[2] + offs[a[1]] - offs[a[0]]
+            if b[2] >= a_last_y + offs[b[0]] - offs[a[1]] - 1e-9:
+                break
+            first, last = a[0], b[1]
+            y = sum(items[k][1] - (offs[k] - offs[first]) for k in range(first, last + 1)) / (last - first + 1)
+            blocks[-2:] = [[first, last, y]]
+    out = {}
+    for first, last, y in blocks:
+        for k in range(first, last + 1):
+            out[items[k][0]] = y + offs[k] - offs[first]
+    return out
 
 
-def tidy(net: Network, area: pygame.Rect, keep_out: list[pygame.Rect] = ()) -> dict[Equipment, tuple[int, int]]:
-    """New centers for every movable placed unit (fixed units stay put). Does not move anything;
-    the caller applies the result (so it can record an undo point first).
-
-    `area` is the canvas region units may use; `keep_out` rects (e.g. the legend) shrink the
-    usable height of any column they overlap.
-    """
+def tidy(net: Network, origin: tuple[int, int] = (80, 360)) -> dict[Equipment, tuple[int, int]]:
+    """New centers for every placed unit (FEED, PRODUCT and WASTE included), with FEED's center
+    at `origin`. Does not move anything; the caller applies the result (so it can record an
+    undo point first)."""
     piped = {p.out.equipment for p in net.pipes} | {p.into.equipment for p in net.pipes}
     loose = [eq for eq in net.equipment if eq not in piped and not eq.fixed]
     units = [eq for eq in net.equipment if eq in piped or eq.fixed]
-    out: dict[Equipment, tuple[int, int]] = {}
+    if not units:
+        return {}
 
-    # Park unpiped units in a row along the top; columns under them start below them.
-    parked: list[pygame.Rect] = []
-    x = area.left
-    feed_rects = [pygame.Rect(0, 0, *size_of(eq)) for eq in units if eq.fixed]
-    for rect, eq in zip(feed_rects, [eq for eq in units if eq.fixed]):
-        rect.center = eq.pos
-    for eq in loose:
-        w, h = size_of(eq)
-        spot = pygame.Rect(x, area.top + TAG_ROOM, w, h)
-        while any(spot.colliderect(r.inflate(PARK_GAP, PARK_GAP)) for r in feed_rects) and spot.right < area.right:
-            spot.x += GRID
-        out[eq] = (spot.centerx, spot.centery)
-        x = spot.right + PARK_GAP
-        parked.append(spot)
+    back = back_edges(net)
+    forward = [p for p in net.pipes if p not in back]
+    layer = _layers(units, forward)
+    n_cols = max(layer.values()) + 1
+    columns: list[list] = [[] for _ in range(n_cols)]
+    for eq in units:
+        columns[layer[eq]].append(eq)
 
-    back = _back_edges(net)
-    forward = [p for p in net.pipes if p not in back and p.out.equipment in units and p.into.equipment in units]
-    layer = _layers(net, units, forward)
-    n_cols = max(layer.values(), default=0) + 1
-    columns = [[eq for eq in units if layer[eq] == i] for i in range(n_cols)]
+    # Links between neighbouring columns; a pipe that skips columns is chained through lanes.
+    ins = {eq: [] for eq in units}  # node -> [(upstream node, its out dy, my in dy)]
+    outs = {eq: [] for eq in units}
+    for pipe in forward:
+        a, b = pipe.out.equipment, pipe.into.equipment
+        chain = [a]
+        for k in range(layer[a] + 1, layer[b]):
+            lane = _Lane(pipe, k)
+            columns[k].append(lane)
+            ins[lane], outs[lane] = [], []
+            chain.append(lane)
+        chain.append(b)
+        for u, v in zip(chain, chain[1:]):
+            du = _port_dy(pipe.out) if u is a else 0
+            dv = _port_dy(pipe.into) if v is b else 0
+            ins[v].append((u, du, dv))
+            outs[u].append((v, du, dv))
 
-    # Column x: FEED's and the outlets' columns are anchored where they are.
-    widths = [max((size_of(eq)[0] for eq in col), default=0) for col in columns]
-    feed = next((eq for eq in units if isinstance(eq, Feed)), None)
-    outlets = [eq for eq in units if isinstance(eq, Outlet)]
-    left = feed.pos[0] if feed else area.left + widths[0] // 2
-    right = min(eq.pos[0] for eq in outlets) if outlets else area.right - widths[-1] // 2
-    xs = [left]
-    if n_cols > 1:
-        span = right - left - widths[0] / 2 - widths[-1] / 2 - sum(widths[1:-1])
-        gap = max(MIN_COL_GAP, span / (n_cols - 1))
-        cursor = left + widths[0] / 2
-        for i in range(1, n_cols):
-            cursor += gap + widths[i] / 2
-            xs.append(right if i == n_cols - 1 else round(cursor / GRID) * GRID)
-            cursor += widths[i] / 2
+    # Column x: widths plus room for the vertical legs of the pipes leaving each column.
+    widths = [max((size_of(n)[0] for n in col if not isinstance(n, _Lane)), default=20) for col in columns]
+    xs = [float(origin[0])]
+    for i in range(1, n_cols):
+        leaving = sum(len(outs[n]) for n in columns[i - 1])
+        gap = min(MAX_COL_GAP, COL_GAP + PIPE_ROOM * leaving)
+        x = xs[-1] + widths[i - 1] / 2 + gap + widths[i] / 2
+        xs.append(round(x / GRID) * GRID)
 
-    ins = {eq: [p for p in forward if p.into.equipment is eq] for eq in units}
-    outs = {eq: [p for p in forward if p.out.equipment is eq] for eq in units}
-    pos = {eq: tuple(eq.pos) for eq in units if eq.fixed}
-    mid = feed.pos[1] if feed else area.centery
+    y: dict = {n: float(origin[1]) for n in columns[0]}
 
-    def bounds(i):
-        col = pygame.Rect(xs[i] - widths[i] // 2, area.top, widths[i], area.height)
-        top = max([area.top] + [r.bottom + READOUT_ROOM for r in parked if r.colliderect(col.inflate(PARK_GAP, 0))])
-        bottom = min([area.bottom] + [r.top - 10 for r in keep_out if r.colliderect(col)])
-        return top + TAG_ROOM, bottom - READOUT_ROOM
+    def from_ins(n):
+        wants = [y[u] + du - dv for u, du, dv in ins[n] if u in y]
+        return sum(wants) / len(wants) if wants else None
+
+    def from_outs(n):
+        wants = [y[v] + dv - du for v, du, dv in outs[n] if v in y]
+        return sum(wants) / len(wants) if wants else None
 
     def place(i, wants):
-        col = [eq for eq in columns[i] if not eq.fixed]
-        if not col:
-            return
-        order = sorted(col, key=lambda eq: (wants.get(eq, mid), columns[i].index(eq)))
-        ys = _spread([(eq, wants.get(eq, mid), size_of(eq)[1]) for eq in order], *bounds(i))
-        for eq in order:
-            pos[eq] = (xs[i], round(ys[eq]))
-
-    def from_preds(eq):
-        ys = [pos[p.out.equipment][1] + _port_dy(p.out) - _port_dy(p.into) for p in ins[eq] if p.out.equipment in pos]
-        return sum(ys) / len(ys) if ys else None
-
-    def from_succs(eq):
-        ys = [pos[p.into.equipment][1] + _port_dy(p.into) - _port_dy(p.out) for p in outs[eq] if p.into.equipment in pos]
-        return sum(ys) / len(ys) if ys else None
+        """Units with a wish go where they want; the rest (nothing piped in or out yet) are
+        stacked under them so they don't pull anything off its line."""
+        col = columns[i]
+        placed = sorted((n for n in col if wants.get(n) is not None), key=lambda n: (wants[n], col.index(n)))
+        y.update(_spread([(n, wants[n]) for n in placed]))
+        last = placed[-1] if placed else None
+        for n in (n for n in col if wants.get(n) is None):
+            if last is None:
+                y[n] = float(origin[1])
+            else:
+                y[n] = y[last] + _extent(last)[1] + _gap(last, n) + _extent(n)[0]
+            last = n
 
     # Left to right: line up with what feeds each unit.
     for i in range(1, n_cols):
-        wants = {}
-        for eq in columns[i]:
-            y = from_preds(eq)
-            if y is not None:
-                wants[eq] = y
-        place(i, wants)
-    # Right to left: units nothing feeds follow what they feed; others keep their height.
+        place(i, {n: from_ins(n) for n in columns[i]})
+    # Right to left: units nothing feeds follow what they feed.
     for i in range(n_cols - 2, 0, -1):
-        wants = {}
-        for eq in columns[i]:
-            if eq.fixed:
-                continue
-            y = from_preds(eq) if ins[eq] else from_succs(eq)
-            wants[eq] = pos[eq][1] if y is None else y
-        place(i, wants)
+        place(i, {n: from_ins(n) if ins[n] else from_outs(n) for n in columns[i]})
 
-    for eq in units:
-        if not eq.fixed:
-            out[eq] = pos[eq]
+    out: dict[Equipment, tuple[int, int]] = {}
+    for i, col in enumerate(columns):
+        for n in col:
+            if not isinstance(n, _Lane):
+                out[n] = (int(xs[i]), round(y[n]))
+
+    # Park unpiped units in a row above the plant.
+    if loose:
+        top = min(out[eq][1] - size_of(eq)[1] / 2 - TAG_ROOM for eq in out)
+        tallest = max(size_of(eq)[1] for eq in loose)
+        row_y = top - PARK_GAP - READOUT_ROOM - tallest / 2
+        x = xs[0] - widths[0] / 2
+        for eq in loose:
+            w = size_of(eq)[0]
+            out[eq] = (round((x + w / 2) / GRID) * GRID, round(row_y))
+            x += w + PARK_GAP
     return out
+
+
+def bounds(net: Network):
+    """(left, top, right, bottom) around every placed unit with its tag and readouts, or None."""
+    rects = []
+    for eq in net.equipment:
+        if eq.pos is None:
+            continue
+        w, h = size_of(eq)
+        x, y = eq.pos
+        rects.append((x - w / 2 - 30, y - h / 2 - TAG_ROOM - 16, x + w / 2 + 70, y + h / 2 + READOUT_ROOM + 30))
+    if not rects:
+        return None
+    return min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects)

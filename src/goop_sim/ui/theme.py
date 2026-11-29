@@ -40,6 +40,11 @@ KEY_ACTIVE = (25, 95, 60)
 KEY_DANGER = (130, 30, 25)
 KEY_DISABLED = (28, 30, 34)
 
+# Store rarity tiers (card headers, title text, inventory stripes)
+RARITY = {"common": (165, 175, 185), "uncommon": (70, 205, 110), "rare": (175, 120, 255)}
+SALE = (245, 160, 40)
+UPGRADED = (255, 205, 60)  # badge on units that have store upgrades
+
 PORT_RING = (90, 220, 240)
 PORT_FILL = (10, 16, 22)
 PORT_HOT = (245, 220, 40)

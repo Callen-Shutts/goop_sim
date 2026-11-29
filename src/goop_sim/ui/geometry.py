@@ -21,6 +21,8 @@ _SIZES = {
 
 
 def size_of(eq: Equipment) -> tuple[int, int]:
+    if isinstance(eq, Mixer) and eq.n_in > 2:
+        return 34, 18 * eq.n_in  # taller so the extra inlet ports don't overlap
     return next(size for cls, size in _SIZES.items() if isinstance(eq, cls))
 
 

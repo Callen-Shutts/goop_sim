@@ -1,4 +1,3 @@
-import math
 from dataclasses import dataclass, field
 
 from goop_sim.sim.chemistry import Reaction
@@ -14,6 +13,9 @@ class Equipment:
     n_out: int = 1
     pos: tuple[int, int] | None = None
     fixed: bool = False
+    trait: str = ""  # archetype key, e.g. "pump.booster" (see content/archetypes.py); "" = plain
+    rarity: str = "common"  # "common", "uncommon" or "rare"
+    upgrades: list[str] = field(default_factory=list)  # titles of store upgrades applied, in order
 
     def reset(self) -> None:
         """Clear anything the process left behind (contents, readings)."""
@@ -167,6 +169,76 @@ class Reactor(Equipment):
         if self.side:
             self.side.apply(stream, self.side_conversion)
 
+    def steady_out(self, inflow: Stream, gpm: float = 0.0) -> Stream:
+        """What leaves per unit of `inflow` once `run` has settled at a steady flow.
+
+        In the vessel the reactions act on the content (= the outlet composition), not on what
+        comes in, so with two reactants or a side reaction the main conversion can differ from
+        `conversion`. Solves the stirred-tank balance for the extents r (main) and s (side):
+          out = in + nu_main * r + nu_side * s
+          r = a * Q * min_i(out_i / c_i) / O      a = x / (1 - x), Q = inflow, O = outflow
+          s = b * Q * out_side / O                b = xs / (1 - xs)
+        (from run(): k = x / (1 - x) / tau with tau = V / Q, so the volume cancels).
+        """
+        if not self.volume_gal:
+            out = inflow.copy()
+            self.react(out, gpm)
+            return out
+        q = inflow.total()
+        if q <= 0:
+            return Stream()
+        main, side = self.reaction, self.side
+        x = min(self.effective_conversion(gpm), 0.99) if main else 0.0
+        xs = min(self.side_conversion, 0.99) if side else 0.0
+        a, b = x / (1 - x), xs / (1 - xs)
+        nu_m: dict[str, float] = {}
+        if main:
+            for s, c in main.reactants.items():
+                nu_m[s] = nu_m.get(s, 0.0) - c
+            for s, c in main.products.items():
+                nu_m[s] = nu_m.get(s, 0.0) + c
+        nu_s: dict[str, float] = {}
+        if side and b > 0:
+            for s, c in side.reactants.items():
+                nu_s[s] = nu_s.get(s, 0.0) - c
+            for s, c in side.products.items():
+                nu_s[s] = nu_s.get(s, 0.0) + c
+        s_in = next(iter(side.reactants)) if side and b > 0 else None
+        species = set(inflow) | set(nu_m) | set(nu_s)
+        flow_out = q
+        out: dict = {}
+        for _ in range(60):
+            # For a given outflow O both balances are linear: r = alpha_L + beta_L * s for each
+            # reactant L (the limiting one gives the smallest r) and s = gamma + delta * r.
+            if s_in is not None:
+                k = b * q / (side.reactants[s_in] * (flow_out + b * q))
+                gamma, delta = k * inflow.get(s_in, 0.0), k * nu_m.get(s_in, 0.0)
+            else:
+                gamma = delta = 0.0
+            r = s_ext = 0.0
+            if main and a > 0:
+                best = None
+                for sp, c in main.reactants.items():
+                    k = a * q / (c * (flow_out + a * q))
+                    alpha, beta = k * inflow.get(sp, 0.0), k * nu_s.get(sp, 0.0)
+                    rr = (alpha + beta * gamma) / (1 - beta * delta) if abs(1 - beta * delta) > 1e-12 else alpha
+                    ss = gamma + delta * rr
+                    if ss < 0:
+                        rr, ss = alpha, 0.0
+                    if rr < 0:
+                        rr, ss = 0.0, max(0.0, gamma)
+                    if best is None or rr < best[0]:
+                        best = (rr, ss)
+                r, s_ext = best
+            else:
+                s_ext = max(0.0, gamma)
+            out = {sp: max(0.0, inflow.get(sp, 0.0) + nu_m.get(sp, 0.0) * r + nu_s.get(sp, 0.0) * s_ext) for sp in species}
+            o_new = sum(out.values())
+            if abs(o_new - flow_out) < 1e-10 * q:
+                break
+            flow_out = o_new
+        return Stream({sp: v for sp, v in out.items() if v > 0 or sp in inflow})
+
     def run(self, inflow: Stream, gpm: float, dt: float) -> Stream:
         """Take `inflow` (arriving at `gpm` over `dt` seconds); return what overflows out."""
         if not self.volume_gal:
@@ -175,12 +247,19 @@ class Reactor(Equipment):
             return out
         self.content.add(inflow)
         if gpm > 0:
-            tau = self.volume_gal * 60 / gpm  # residence time, seconds
+            u = gpm * dt / 60  # gallons in per step
+            v = self.volume_gal
             for reaction, x in ((self.reaction, self.effective_conversion(gpm)), (self.side, self.side_conversion)):
                 if reaction and x > 0:
-                    # Stirred-tank kinetics: steady conversion k*tau/(1+k*tau) equals x.
-                    k = min(x, 0.99) / (1 - min(x, 0.99)) / tau
-                    reaction.apply(self.content, 1 - math.exp(-k * dt))
+                    # Stirred-tank kinetics, exact for any step size: each step the inflow mixes
+                    # in, the content keeps r of its reactant, and u gallons overflow. Steady
+                    # running then leaves 1 - x unconverted when
+                    #   r * u / (v * (1 - r) + u) = 1 - x.
+                    # (A fixed rate constant made big steps convert more, so game speed changed
+                    # conversion.) As dt -> 0 this is the k*tau/(1+k*tau) = x stirred tank.
+                    left = 1 - min(x, 0.99)
+                    r = left * (v + u) / (u + left * v)
+                    reaction.apply(self.content, 1 - r)
         excess = self.content.total() - self.volume_gal
         return self.content.take(excess) if excess > 1e-9 else Stream()
 
@@ -224,16 +303,17 @@ class Splitter(Equipment):
 
     n_out: int = 2
     ratio: float = 0.5
+    step: float = SPLITTER_STEP  # tuning resolution (a precision splitter has 1%)
 
     def set_ratio(self, ratio: float) -> None:
-        self.ratio = round(min(1.0, max(0.0, ratio)) / SPLITTER_STEP) * SPLITTER_STEP
+        self.ratio = round(round(min(1.0, max(0.0, ratio)) / self.step) * self.step, 4)
 
     def nudge(self, steps: int) -> None:
-        self.set_ratio(self.ratio + steps * SPLITTER_STEP)
+        self.set_ratio(self.ratio + steps * self.step)
 
 
 @dataclass(eq=False)
 class Mixer(Equipment):
-    """Joins two streams."""
+    """Joins streams (two inlets; a manifold has three)."""
 
     n_in: int = 2

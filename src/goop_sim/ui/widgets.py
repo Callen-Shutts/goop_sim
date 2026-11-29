@@ -4,6 +4,7 @@ import math
 
 import pygame
 
+from goop_sim.content.archetypes import archetype_of
 from goop_sim.sim.equipment import Equipment, Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
 from goop_sim.sim.network import Port
 from goop_sim.sim.stream import Stream
@@ -61,6 +62,24 @@ def draw_text(surface, font, pos, text, color=theme.TEXT, anchor="center"):
     img = font.render(text, True, color)
     surface.blit(img, img.get_rect(**{anchor: pos}))
     return img.get_rect(**{anchor: pos})
+
+
+def wrap(font, text: str, width: int) -> list[str]:
+    """Split `text` into lines that fit `width` pixels."""
+    lines, line = [], ""
+    for word in text.split():
+        trial = f"{line} {word}".strip()
+        if line and font.size(trial)[0] > width:
+            lines.append(line)
+            line = word
+        else:
+            line = trial
+    return lines + ([line] if line else [])
+
+
+def special(eq: Equipment) -> bool:
+    """Has an archetype beyond its kind's standard one (bought in the store)."""
+    return bool(eq.trait) and not eq.trait.endswith(".standard")
 
 
 def draw_value_box(surface, font, center, text, color=theme.VALUE_TEXT, edge=theme.VALUE_EDGE):
@@ -293,6 +312,15 @@ def draw_body(surface, eq: Equipment, rect: pygame.Rect, font=None):
             draw_text(surface, font, (rect.x + 8, rect.y + 6), eq.name, theme.TEXT, "topleft")
 
 
+def draw_upgrade_badge(surface, font, rect: pygame.Rect, count: int) -> None:
+    """Gold "+N" tab on a unit's top-right corner: it has N store upgrades."""
+    img = font.render(f"+{count}", True, theme.BACKGROUND)
+    badge = img.get_rect().inflate(8, 2)
+    badge.bottomleft = (rect.right - 4, rect.y + 6)
+    pygame.draw.rect(surface, theme.UPGRADED, badge, border_radius=4)
+    surface.blit(img, img.get_rect(center=badge.center))
+
+
 def draw_equipment(surface, font, eq: Equipment, pos=None, ports=True, highlight=None, selected=False, spec=None):
     rect = rect_of(eq, pos)
     if selected:
@@ -336,6 +364,9 @@ def draw_equipment(surface, font, eq: Equipment, pos=None, ports=True, highlight
                 draw_value_box(surface, font, (rect.centerx - 8, rect.bottom - 14), f"{species} --%", theme.MUTED)
         else:
             draw_value_box(surface, font, (rect.centerx - 8, rect.bottom - 14), f"{eq.received.total():,.0f} GAL")
+    if eq.upgrades:
+        pygame.draw.rect(surface, theme.UPGRADED, rect.inflate(6, 6), 1, border_radius=4)
+        draw_upgrade_badge(surface, font, rect, len(eq.upgrades))
     if ports:
         for port in all_ports(eq):
             center = port_pos(port, pos)
@@ -371,9 +402,9 @@ def describe(eq: Equipment) -> str:
         tops = "".join(s for s, f in eq.top.items() if f >= 0.5)
         return f"COLUMN TOP:{tops or '-'} <{eq.rated_gpm:.0f}"
     if isinstance(eq, Splitter):
-        return "SPLITTER 0-100%"
+        return f"SPLITTER {eq.step:.0%} STEPS"
     if isinstance(eq, Mixer):
-        return "MIXER 2>1"
+        return f"MIXER {eq.n_in}>1"
     return ""
 
 
@@ -388,7 +419,18 @@ def composition_lines(stream: Stream) -> list[str]:
 
 
 def details(eq: Equipment) -> list[str]:
-    """Tooltip / faceplate lines."""
+    """Tooltip / faceplate lines. Store-bought units lead with their archetype and rarity."""
+    lines = _details(eq)
+    if special(eq) and lines:
+        arch = archetype_of(eq)
+        lines[0] = f"{eq.name}  {arch.title.upper()} [{eq.rarity.upper()}]"
+        lines.append(arch.blurb)
+    if eq.upgrades and lines:
+        lines.append("UPGRADED: " + ", ".join(eq.upgrades))
+    return lines
+
+
+def _details(eq: Equipment) -> list[str]:
     if isinstance(eq, Pump):
         state = "RUNNING" if eq.running else "STOPPED"
         return [f"{eq.name}  PUMP", f"RANGE {eq.min_gpm:.0f}-{eq.max_gpm:.0f} GPM", f"SP {eq.setpoint_gpm:.0f} GPM  {state}", "Pulls from a FEED or TANK."]
@@ -416,9 +458,9 @@ def details(eq: Equipment) -> list[str]:
         lines.append("Over rating: sloppier split")
         return lines
     if isinstance(eq, Splitter):
-        return [f"{eq.name}  SPLITTER", f"TOP {eq.ratio:.0%} / BTM {1 - eq.ratio:.0%}"]
+        return [f"{eq.name}  SPLITTER", f"TOP {eq.ratio:.0%} / BTM {1 - eq.ratio:.0%}", f"TUNES IN {eq.step:.0%} STEPS"]
     if isinstance(eq, Mixer):
-        return [f"{eq.name}  MIXER", "Joins two streams."]
+        return [f"{eq.name}  MIXER", f"Joins {eq.n_in} streams."]
     if isinstance(eq, Feed):
         return [f"{eq.name}  REMAINING", *composition_lines(eq.stock)]
     if isinstance(eq, Outlet):
@@ -434,13 +476,24 @@ def details(eq: Equipment) -> list[str]:
 
 
 def draw_card(surface, font, rect, eq, selected=False):
+    """Inventory card: rarity stripe, icon, tag (+ archetype for store-bought units), one-line stats."""
     pygame.draw.rect(surface, theme.CARD, rect)
     pygame.draw.rect(surface, theme.SELECT if selected else theme.CARD_EDGE, rect, 2 if selected else 1)
-    icon_box = pygame.Rect(rect.x + 4, rect.y + 4, rect.height - 8, rect.height - 8)
+    rarity = theme.RARITY.get(eq.rarity, theme.CARD_EDGE)
+    pygame.draw.rect(surface, rarity, (rect.x, rect.y, 3, rect.height))
+    icon_box = pygame.Rect(rect.x + 6, rect.y + 4, rect.height - 8, rect.height - 8)
     pygame.draw.rect(surface, theme.BACKGROUND, icon_box)
     draw_icon(surface, eq, icon_box.inflate(-4, -4))
     x = icon_box.right + 8
-    surface.blit(font.render(eq.name, True, theme.TAG_TEXT), (x, rect.y + 5))
+    name = font.render(eq.name, True, theme.TAG_TEXT)
+    surface.blit(name, (x, rect.y + 5))
+    after = x + name.get_width() + 8
+    if eq.upgrades:
+        up = font.render(f"+{len(eq.upgrades)}", True, theme.UPGRADED)
+        surface.blit(up, (after, rect.y + 5))
+        after += up.get_width() + 8
+    if special(eq):
+        surface.blit(font.render(archetype_of(eq).title, True, rarity), (after, rect.y + 5))
     surface.blit(font.render(describe(eq), True, theme.TEXT), (x, rect.y + 23))
 
 

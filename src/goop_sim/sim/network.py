@@ -3,6 +3,9 @@ from typing import NamedTuple
 
 from goop_sim.sim.equipment import Equipment, Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
 from goop_sim.sim.stream import Stream
+# Most any unit can take in one step; more only happens in a recycle loop with no way out,
+# which then overflows here instead of circulating without limit.
+MAX_UNIT_GPM = 2500
 
 
 class Port(NamedTuple):
@@ -92,7 +95,12 @@ class Network:
         self.moved_gal = 0.0  # drawn by pumps during the last step
         self.last_dt = 0.0
         self._inbox: dict[Equipment, Stream] = {}  # per step: what reached each inline unit
-        self._looped: set[Equipment] = set()  # per step: inline units on a loop with no tank
+        self._next: dict[Equipment, Stream] = {}  # what came back along recycle pipes, for next step
+        self._recycle: set = set()  # per step: pipes that close a loop
+
+    def clear_flow(self) -> None:
+        """Forget liquid in transit along recycle pipes (on restart)."""
+        self._next = {}
 
     def clear_spills(self) -> None:
         self.spilled_gal = 0.0
@@ -110,7 +118,7 @@ class Network:
             return "TANK FULL"
         if isinstance(key, Pump) and not key.running:
             return "PUMP STOPPED"
-        return "LOOP NEEDS A TANK"
+        return "LOOP HAS NO EXIT"
 
     def _spill(self, key, stream: Stream) -> None:
         gal = stream.total()
@@ -158,7 +166,8 @@ class Network:
         Pumps on a feed or tank draw first. Then every inline unit (pump, reactor, column,
         splitter, mixer) is processed once, upstream before downstream, on everything that
         reached it this step from all pumps combined, so streams really mix and reactors and
-        columns see their true total load. Units on a loop with no tank in it spill what reaches them.
+        columns see their true total load. Liquid coming back along a recycle pipe joins in the
+        next step, so recycle loops work with or without a tank in them.
         """
         self.moved_gal = 0.0
         self.last_dt = dt
@@ -175,8 +184,9 @@ class Network:
             pump.flow_gpm = 0.0
         if dt <= 0:
             return
-        order, self._looped = self._inline_order()
-        self._inbox: dict[Equipment, Stream] = {}
+        order, self._recycle = self._inline_order()
+        self._inbox = {eq: s for eq, s in self._next.items() if eq in order}
+        self._next = {}
         for pump in pumps:
             if not pump.running:
                 continue
@@ -200,43 +210,56 @@ class Network:
             if stream.total() > 1e-9 or isinstance(eq, Reactor):
                 self._process(eq, stream)
 
-    def _inline_order(self) -> tuple[list[Equipment], set[Equipment]]:
-        """Inline units upstream-first, and the set of those sitting on a loop with no tank."""
+    def _inline_order(self) -> tuple[list[Equipment], set[Pipe]]:
+        """Inline units upstream-first, and the recycle pipes between them.
+
+        Recycle pipes are the ones that close a loop, found by a depth-first search that starts
+        from the units fed by a feed or tank (so "back" means against the flow). What travels
+        along them reaches the next unit one step later, so a loop with no tank still works.
+        """
         inline = [eq for eq in self.equipment if isinstance(eq, _INLINE)]
         succ = {eq: [] for eq in inline}
+        has_inline_pred = set()
         for pipe in self.pipes:
             a, b = pipe.out.equipment, pipe.into.equipment
             if a in succ and b in succ:
-                succ[a].append(b)
+                succ[a].append(pipe)
+                has_inline_pred.add(b)
+        for pipes in succ.values():
+            pipes.sort(key=lambda p: p.out.index)
+        state, recycle = {}, set()
 
-        def reaches(start, goal):
-            seen, todo = set(), list(succ[start])
-            while todo:
-                eq = todo.pop()
-                if eq is goal:
-                    return True
-                if eq not in seen:
-                    seen.add(eq)
-                    todo.extend(succ[eq])
-            return False
+        def visit(eq):
+            state[eq] = "open"
+            for pipe in succ[eq]:
+                nxt = pipe.into.equipment
+                if state.get(nxt) == "open":
+                    recycle.add(pipe)
+                elif nxt not in state:
+                    visit(nxt)
+            state[eq] = "done"
 
-        looped = {eq for eq in inline if reaches(eq, eq)}
-        indeg = {eq: 0 for eq in inline if eq not in looped}
-        for eq in indeg:
-            for nxt in succ[eq]:
-                if nxt in indeg:
-                    indeg[nxt] += 1
-        ready = [eq for eq, n in indeg.items() if n == 0]
+        for eq in sorted(inline, key=lambda e: e in has_inline_pred):
+            if eq not in state:
+                visit(eq)
+
+        indeg = {eq: 0 for eq in inline}
+        for eq in inline:
+            for pipe in succ[eq]:
+                if pipe not in recycle:
+                    indeg[pipe.into.equipment] += 1
+        ready = [eq for eq in inline if indeg[eq] == 0]
         order = []
         while ready:
             eq = ready.pop(0)
             order.append(eq)
-            for nxt in succ[eq]:
-                if nxt in indeg:
+            for pipe in succ[eq]:
+                if pipe not in recycle:
+                    nxt = pipe.into.equipment
                     indeg[nxt] -= 1
                     if indeg[nxt] == 0:
                         ready.append(nxt)
-        return order, looped
+        return order, recycle
 
     def _forward(self, eq: Equipment, index: int, stream: Stream) -> None:
         if stream.total() <= 1e-9:
@@ -246,7 +269,11 @@ class Network:
             self._spill(Port(eq, "out", index), stream)
             return
         arrived = pipe.push(stream)
-        if arrived.total() > 1e-9:
+        if arrived.total() <= 1e-9:
+            return
+        if pipe in self._recycle:
+            self._next.setdefault(pipe.into.equipment, Stream()).add(arrived)
+        else:
             self._deliver(pipe.into.equipment, arrived)
 
     def _deliver(self, eq: Equipment, stream: Stream) -> None:
@@ -259,7 +286,7 @@ class Network:
                 self._spill(eq, stream.scaled(1 - keep))
         elif isinstance(eq, Outlet):
             eq.take_in(stream)
-        elif isinstance(eq, _INLINE) and eq not in self._looped:
+        elif isinstance(eq, _INLINE):
             self._inbox.setdefault(eq, Stream()).add(stream)
         else:
             self._spill(eq, stream)
@@ -267,6 +294,11 @@ class Network:
     def _process(self, eq: Equipment, stream: Stream) -> None:
         """Run one inline unit on everything that reached it this step."""
         gpm = stream.total() * 60 / self.last_dt
+        if gpm > MAX_UNIT_GPM:  # only a loop with no way out gets here: it overflows
+            keep = MAX_UNIT_GPM / gpm
+            self._spill(eq, stream.scaled(1 - keep))
+            stream = stream.scaled(keep)
+            gpm = MAX_UNIT_GPM
         if isinstance(eq, Pump):
             if eq.running:
                 eq.flow_gpm += gpm

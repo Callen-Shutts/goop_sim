@@ -1,4 +1,5 @@
 import math
+from contextlib import contextmanager
 
 import pygame
 
@@ -10,7 +11,8 @@ from goop_sim.sim.equipment import Outlet, Pump, Reactor, Splitter
 from goop_sim.sim.network import Port
 from goop_sim.sim.stream import Stream
 from goop_sim.ui import theme, widgets
-from goop_sim.ui.layout import tidy
+from goop_sim.content.parts import PARTS as PART_LIST
+from goop_sim.ui.layout import bounds, tidy
 from goop_sim.ui.geometry import (
     GRID,
     PORT_RADIUS,
@@ -23,20 +25,43 @@ from goop_sim.ui.geometry import (
     snap,
 )
 
-W, H = settings.SCREEN_WIDTH, settings.SCREEN_HEIGHT
-CANVAS_RIGHT = W - theme.PANEL_WIDTH
 CANVAS_TOP = theme.TOOLBAR_HEIGHT
-CANVAS_BOTTOM = H - theme.BOTTOM_BAR
 CLICK_SLOP = 4
 SIM_SPEED = 60.0  # simulated seconds per real second at 1x
 SPEEDS = (1, 4, 16)
 MAX_SUBSTEP = 2.0  # simulated seconds per Network.step
 IDLE_END = 1.5  # real seconds with no flow and no feed before "out of feed"
+ZOOMS = (0.4, 0.5, 0.67, 0.8, 1.0, 1.25, 1.5, 2.0)
+PAN_STEP = 120  # screen px per WASD / arrow key press
 
-FACEPLATE = pygame.Rect(
-    CANVAS_RIGHT + 8, CANVAS_BOTTOM - theme.FACEPLATE_HEIGHT - 8, theme.PANEL_WIDTH - 16, theme.FACEPLATE_HEIGHT
-)
-INVENTORY = pygame.Rect(CANVAS_RIGHT + 8, CANVAS_TOP + 28, theme.PANEL_WIDTH - 16, FACEPLATE.top - CANVAS_TOP - 36)
+# Screen layout, recomputed from the window size by relayout() (the Game calls it on resize).
+W = H = CANVAS_RIGHT = CANVAS_BOTTOM = CANVAS_W = CANVAS_H = 0
+FACEPLATE = PARTS = INVENTORY = pygame.Rect(0, 0, 0, 0)
+
+
+def relayout(width: int, height: int) -> None:
+    """Lay the play screen out for a `width` x `height` drawing surface: the canvas takes all
+    the room left of the side panel and between the header and the softkeys."""
+    global W, H, CANVAS_RIGHT, CANVAS_BOTTOM, CANVAS_W, CANVAS_H, FACEPLATE, PARTS, INVENTORY
+    W, H = width, height
+    CANVAS_RIGHT = W - theme.PANEL_WIDTH
+    CANVAS_BOTTOM = H - theme.BOTTOM_BAR
+    CANVAS_W, CANVAS_H = CANVAS_RIGHT, CANVAS_BOTTOM - CANVAS_TOP
+    FACEPLATE = pygame.Rect(CANVAS_RIGHT + 8, CANVAS_BOTTOM - theme.FACEPLATE_HEIGHT - 8, theme.PANEL_WIDTH - 16, theme.FACEPLATE_HEIGHT)
+    PARTS = pygame.Rect(CANVAS_RIGHT + 8, FACEPLATE.top - 74, theme.PANEL_WIDTH - 16, 66)
+    INVENTORY = pygame.Rect(CANVAS_RIGHT + 8, CANVAS_TOP + 28, theme.PANEL_WIDTH - 16, PARTS.top - CANVAS_TOP - 36)
+
+
+relayout(*settings.MIN_SIZE)
+
+
+_ARROWS = (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT)
+_PAN_KEYS = {
+    pygame.K_w: (0, -1), pygame.K_s: (0, 1), pygame.K_a: (-1, 0), pygame.K_d: (1, 0),
+    pygame.K_UP: (0, -1), pygame.K_DOWN: (0, 1), pygame.K_LEFT: (-1, 0), pygame.K_RIGHT: (1, 0),
+}
+
+_PART_ICONS = {p.key: p.build(lambda prefix: prefix) for p in PART_LIST}  # one unit per part, for icons
 
 
 class PlayScene(Scene):
@@ -67,12 +92,27 @@ class PlayScene(Scene):
         self.controls = []  # (rect, on_click, on_drag) rebuilt every draw
         self.history = History(run)  # undo/redo of layout edits (Ctrl+Z / Ctrl+Y)
         theme.set_species(run.chem.species, run.chem.waste)
+        # Camera: the canvas shows world coordinates; at zoom 1 with cam (0, CANVAS_TOP) world and
+        # screen coincide. Everything placed lives in world coordinates.
+        self.zoom = 1.0
+        self.cam = [0, CANVAS_TOP]  # world point at the canvas's top-left corner
+        self.pan = None  # {"start", "cam", "moved"} while dragging the view
+        self.sell_mode = False  # parts row SELL toggle: clicking an inventory card sells it
+        self.toast = ("", True, 0.0)  # (message, ok, time left) shown over the inventory
         self.grid = self._make_grid()
+        self._view = None
         self.place_fixtures()
+        self.fit_view(max_zoom=1.0, only_if_needed=True)
 
     @property
     def net(self):
         return self.run.net
+
+    def on_resize(self) -> None:
+        """The window changed size (relayout already ran): rebuild what depends on the canvas size."""
+        self.grid = self._make_grid()
+        self._view = None
+        self.scroll = 0
 
     def place_fixtures(self):
         mid = (CANVAS_TOP + CANVAS_BOTTOM) // 2
@@ -84,12 +124,83 @@ class PlayScene(Scene):
                 eq.pos = snap(pos)
 
     def _make_grid(self):
-        surf = pygame.Surface((CANVAS_RIGHT, CANVAS_BOTTOM - CANVAS_TOP))
+        """Dot grid big enough to cover the view at the smallest zoom, plus one cell to scroll."""
+        w, h = math.ceil(CANVAS_W / ZOOMS[0]) + GRID, math.ceil(CANVAS_H / ZOOMS[0]) + GRID
+        surf = pygame.Surface((w, h))
         surf.fill(theme.BACKGROUND)
-        for x in range(0, CANVAS_RIGHT, GRID):
-            for y in range(0, CANVAS_BOTTOM - CANVAS_TOP, GRID):
-                surf.set_at((x, y), theme.GRID_DOT)
+        dot = pygame.Surface((GRID, GRID))
+        dot.fill(theme.BACKGROUND)
+        dot.set_at((0, 0), theme.GRID_DOT)
+        for x in range(0, w, GRID):
+            for y in range(0, h, GRID):
+                surf.blit(dot, (x, y))
         return surf
+
+    # -- camera ------------------------------------------------------------
+
+    def view_size(self) -> tuple[int, int]:
+        return math.ceil(CANVAS_W / self.zoom), math.ceil(CANVAS_H / self.zoom)
+
+    def to_world(self, pos) -> tuple[float, float]:
+        return self.cam[0] + pos[0] / self.zoom, self.cam[1] + (pos[1] - CANVAS_TOP) / self.zoom
+
+    def to_screen(self, pos) -> tuple[float, float]:
+        return (pos[0] - self.cam[0]) * self.zoom, CANVAS_TOP + (pos[1] - self.cam[1]) * self.zoom
+
+    @property
+    def wmouse(self) -> tuple[float, float]:
+        return self.to_world(self.mouse)
+
+    def set_cam(self, x, y):
+        """Move the view, keeping some of the plant in sight."""
+        vw, vh = self.view_size()
+        b = bounds(self.net) or (0, CANVAS_TOP, CANVAS_W, CANVAS_BOTTOM)
+        x = min(max(x, b[0] - vw * 0.75), b[2] - vw * 0.25)
+        y = min(max(y, b[1] - vh * 0.75), b[3] - vh * 0.25)
+        self.cam = [round(x), round(y)]
+
+    def pan_by(self, dx, dy):
+        """Pan by a screen-pixel amount."""
+        self.set_cam(self.cam[0] + dx / self.zoom, self.cam[1] + dy / self.zoom)
+
+    def zoom_at(self, screen_pos, steps: int):
+        """Step the zoom, keeping the world point under `screen_pos` where it is."""
+        i = min(range(len(ZOOMS)), key=lambda k: abs(ZOOMS[k] - self.zoom))
+        new = ZOOMS[max(0, min(len(ZOOMS) - 1, i + steps))]
+        if new == self.zoom:
+            return
+        wx, wy = self.to_world(screen_pos)
+        self.zoom = new
+        self.set_cam(wx - screen_pos[0] / new, wy - (screen_pos[1] - CANVAS_TOP) / new)
+
+    def fit_view(self, max_zoom=1.0, only_if_needed=False):
+        """Zoom and scroll so the whole plant is in view (H / FIT)."""
+        b = bounds(self.net)
+        if b is None:
+            return
+        bw, bh = b[2] - b[0], b[3] - b[1]
+        if only_if_needed:
+            vw, vh = self.view_size()
+            if b[0] >= self.cam[0] and b[1] >= self.cam[1] and b[2] <= self.cam[0] + vw and b[3] <= self.cam[1] + vh:
+                return
+        fits = [z for z in ZOOMS if z <= max_zoom and bw * z <= CANVAS_W and bh * z <= CANVAS_H]
+        self.zoom = fits[-1] if fits else ZOOMS[0]
+        vw, vh = self.view_size()
+        self.cam = [round((b[0] + b[2]) / 2 - vw / 2), round((b[1] + b[3]) / 2 - vh / 2)]
+
+    @contextmanager
+    def world_space(self):
+        """While drawing the view, shift every placed unit by -cam so drawing code that works in
+        absolute positions lands in view-surface pixels."""
+        dx, dy = -self.cam[0], -self.cam[1]
+        saved = [(eq, eq.pos) for eq in self.net.equipment if eq.pos is not None]
+        for eq, pos in saved:
+            eq.pos = (pos[0] + dx, pos[1] + dy)
+        try:
+            yield dx, dy
+        finally:
+            for eq, pos in saved:
+                eq.pos = pos
 
     # -- hit testing -----------------------------------------------------
 
@@ -115,7 +226,7 @@ class PlayScene(Scene):
     def port_at(self, pos):
         for eq in self.net.equipment:
             for port in all_ports(eq):
-                if pygame.Vector2(port_pos(port)).distance_to(pos) <= PORT_RADIUS + 3:
+                if pygame.Vector2(port_pos(port)).distance_to(pos) <= max(PORT_RADIUS + 3, 8 / self.zoom):
                     return port
         return None
 
@@ -128,17 +239,18 @@ class PlayScene(Scene):
     def pipe_at(self, pos):
         """Hit-test against the drawn routes (lanes and jumps included)."""
         for pipe, (path, _hops) in route_pipes(self.net.pipes, self.net.equipment).items():
-            if any(dist_to_segment(pos, a, b) <= 6 for a, b in zip(path, path[1:])):
+            if any(dist_to_segment(pos, a, b) <= max(6, 6 / self.zoom) for a, b in zip(path, path[1:])):
                 return pipe
         return None
 
     def hovered_pipe(self):
         """Pipe under the mouse, unless the mouse is on equipment, a port, or busy dragging/piping."""
-        if self.result or self.drag or self.slider or self.pending or not self.in_canvas(self.mouse):
+        if self.result or self.drag or self.slider or self.pending or self.pan or not self.in_canvas(self.mouse):
             return None
-        if self.equipment_at(self.mouse) or self.port_at(self.mouse):
+        w = self.wmouse
+        if self.equipment_at(w) or self.port_at(w):
             return None
-        return self.pipe_at(self.mouse)
+        return self.pipe_at(w)
 
     def result_rect(self) -> pygame.Rect:
         rect = pygame.Rect(0, 0, 480, 250)
@@ -197,19 +309,44 @@ class PlayScene(Scene):
 
     def legend_rect(self) -> pygame.Rect:
         height = 48 + 18 * len(self.run.chem.known(self.run.level))
-        return pygame.Rect(10, CANVAS_BOTTOM - height - 10, 240, height)
+        width = max(240, 20 + 35 * len(theme.SPECIES) + 40)  # one chip per species, "W WASTE" is wider
+        return pygame.Rect(10, CANVAS_BOTTOM - height - 10, width, height)
 
     def tidy_up(self):
         """Auto-arrange the plant into left-to-right columns (one undo step)."""
         if self.drag:
             return
-        area = pygame.Rect(20, CANVAS_TOP + 20, CANVAS_RIGHT - 40, CANVAS_BOTTOM - CANVAS_TOP - 40)
-        moves = tidy(self.net, area, [self.legend_rect()])
-        if all(eq.pos == p for eq, p in moves.items()):
+        moves = tidy(self.net, origin=self.run.feed.pos)
+        if any(eq.pos != p for eq, p in moves.items()):
+            self.history.record()
+            for eq, p in moves.items():
+                eq.pos = p
+        self.fit_view(max_zoom=1.0)
+
+    def say(self, text: str, ok: bool = True) -> None:
+        self.toast = (text, ok, 3.0)
+
+    def buy_part(self, part) -> None:
+        eq = self.run.buy_part(part.key)
+        if eq is None:
+            self.say(f"Need ${part.price} for a {part.title.lower()}.", ok=False)
             return
-        self.history.record()
-        for eq, p in moves.items():
-            eq.pos = p
+        self.sell_mode = False
+        self.scroll = self.max_scroll()  # show the new card
+        self.say(f"Bought {eq.name} {part.title.lower()} for ${part.price}.")
+
+    def toggle_sell(self) -> None:
+        self.sell_mode = not self.sell_mode
+        if self.sell_mode:
+            self.say("Sell mode: click an inventory card to sell it for 50%.")
+
+    def sell(self, eq) -> None:
+        price = self.run.sell_price(eq)
+        if self.run.sell(eq):
+            self.say(f"Sold {eq.name} for ${price:,}.")
+            self.scroll = min(self.scroll, self.max_scroll())
+            if not self.run.inventory:
+                self.sell_mode = False
 
     def nudge(self, eq, steps):
         if isinstance(eq, (Pump, Splitter)):
@@ -268,15 +405,24 @@ class PlayScene(Scene):
                     self.on_continue()
             elif event.button == 1:
                 self.on_left_down(event.pos)
+            elif event.button == 2 and self.in_canvas(event.pos):
+                self.pan = {"start": event.pos, "cam": list(self.cam), "moved": False}
             elif event.button == 3:
                 self.on_right_down(event.pos)
-        elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
-            self.on_left_up(event.pos)
+        elif event.type == pygame.MOUSEBUTTONUP and event.button in (1, 2):
+            if self.pan:
+                self.pan = None
+            elif event.button == 1:
+                self.on_left_up(event.pos)
         elif event.type == pygame.MOUSEWHEEL and not self.result:
             if INVENTORY.collidepoint(self.mouse):
                 self.scroll = max(0, min(self.max_scroll(), self.scroll - event.y * 30))
             elif self.in_canvas(self.mouse):
-                self.nudge(self.equipment_at(self.mouse), event.y)
+                eq = self.equipment_at(self.wmouse)
+                if isinstance(eq, (Pump, Splitter)):
+                    self.nudge(eq, event.y)  # wheel over a pump or splitter tunes it
+                elif event.y:
+                    self.zoom_at(self.mouse, 1 if event.y > 0 else -1)
             elif FACEPLATE.collidepoint(self.mouse):
                 self.nudge(self.selected, event.y)
         elif event.type == pygame.KEYDOWN:
@@ -292,19 +438,29 @@ class PlayScene(Scene):
             elif event.key == pygame.K_ESCAPE:
                 self.pending = None
                 self.selected = None
+                self.sell_mode = False
             elif event.key == pygame.K_SPACE:
                 self.toggle_run()
             elif event.key == pygame.K_f:
                 self.cycle_speed()
             elif event.key == pygame.K_t:
                 self.tidy_up()
+            elif event.key in (pygame.K_h, pygame.K_HOME):
+                self.fit_view(max_zoom=1.0)
+            elif event.key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
+                self.zoom_at((CANVAS_W / 2, CANVAS_TOP + CANVAS_H / 2), 1)
+            elif event.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
+                self.zoom_at((CANVAS_W / 2, CANVAS_TOP + CANVAS_H / 2), -1)
             elif event.key in (pygame.K_DELETE, pygame.K_BACKSPACE):
                 target = self.selected
                 if target is None and self.in_canvas(self.mouse):
-                    target = self.equipment_at(self.mouse)
+                    target = self.equipment_at(self.wmouse)
                 self.return_to_inventory(target)
+            elif event.key in _PAN_KEYS and not (event.key in _ARROWS and isinstance(self.selected, (Pump, Splitter))):
+                dx, dy = _PAN_KEYS[event.key]
+                self.pan_by(dx * PAN_STEP, dy * PAN_STEP)
             elif event.key in (pygame.K_UP, pygame.K_RIGHT):
-                self.nudge(self.selected, 1)
+                self.nudge(self.selected, 1)  # arrows tune the selected pump/splitter
             elif event.key in (pygame.K_DOWN, pygame.K_LEFT):
                 self.nudge(self.selected, -1)
 
@@ -315,6 +471,7 @@ class PlayScene(Scene):
                 self.slider = on_drag
                 return
         if self.in_canvas(pos):
+            screen, pos = pos, self.to_world(pos)
             port = self.port_at(pos)
             if port:
                 if self.pending is None:
@@ -330,19 +487,23 @@ class PlayScene(Scene):
             eq = self.equipment_at(pos)
             if eq is None:
                 self.selected = None
+                self.pan = {"start": screen, "cam": list(self.cam), "moved": False}  # drag empty space to pan
             elif eq.fixed:
                 self.selected = eq
             else:
                 self.drag = {
                     "eq": eq,
                     "offset": (eq.pos[0] - pos[0], eq.pos[1] - pos[1]),
-                    "start": pos,
+                    "start": screen,
                     "moved": False,
                     "from_inventory": False,
                     "before": self.history.snapshot(),  # undo point, kept only if the drag changes something
                 }
             return
         item = self.card_at(pos)
+        if item and self.sell_mode:
+            self.sell(item)
+            return
         if item:
             self.drag = {
                 "eq": item,
@@ -360,6 +521,7 @@ class PlayScene(Scene):
             return
         if not self.in_canvas(pos):
             return
+        pos = self.to_world(pos)
         eq = self.equipment_at(pos)
         if eq:
             self.return_to_inventory(eq)
@@ -374,6 +536,13 @@ class PlayScene(Scene):
         if self.slider:
             self.slider(pos)
             return
+        if self.pan:
+            p = self.pan
+            if pygame.Vector2(pos).distance_to(p["start"]) > CLICK_SLOP:
+                p["moved"] = True
+            self.cam = list(p["cam"])
+            self.pan_by(p["start"][0] - pos[0], p["start"][1] - pos[1])
+            return
         d = self.drag
         if not d:
             return
@@ -381,11 +550,11 @@ class PlayScene(Scene):
             d["moved"] = True
         if not d["moved"]:
             return
-        new_pos = (pos[0] + d["offset"][0], pos[1] + d["offset"][1])
         if d["from_inventory"]:
-            d["pos"] = new_pos
+            d["pos"] = pos  # screen position; drawn and dropped in world coordinates
         else:
-            d["eq"].pos = new_pos
+            w = self.to_world(pos)
+            d["eq"].pos = (w[0] + d["offset"][0], w[1] + d["offset"][1])
 
     def on_left_up(self, pos):
         self.slider = None
@@ -403,7 +572,8 @@ class PlayScene(Scene):
                 self.history.push(d["before"])  # undo puts it back where the drag started
                 self.return_to_inventory(eq, record=False)
             return
-        target = snap((pos[0] + d["offset"][0], pos[1] + d["offset"][1]))
+        w = self.to_world(pos)
+        target = snap((w[0] + d["offset"][0], w[1] + d["offset"][1]))
         if d["from_inventory"] or target != dict(d["before"][0]).get(eq):
             self.history.push(d["before"])
         if d["from_inventory"]:
@@ -417,6 +587,9 @@ class PlayScene(Scene):
 
     def update(self, dt):
         self.t += dt
+        text, ok, left = self.toast
+        if left > 0:
+            self.toast = (text, ok, left - dt)
         if self.result or not self.running:
             return
         sim_dt = dt * SIM_SPEED * self.speed
@@ -444,12 +617,56 @@ class PlayScene(Scene):
     def draw(self, surface):
         self.controls = []
         surface.fill(theme.BACKGROUND)
-        surface.blit(self.grid, (0, CANVAS_TOP))
+        net = self.net
+        hovered = self.hovered_pipe()
+        hover_eq = self.equipment_at(self.wmouse) if self.in_canvas(self.mouse) else None
+
+        # The canvas: world drawn into a view surface, then scaled to the canvas area.
+        vw, vh = self.view_size()
+        if self._view is None or self._view.get_size() != (vw, vh):
+            self._view = pygame.Surface((vw, vh))
+        view = self._view
+        view.blit(self.grid, (-(self.cam[0] % GRID), -(self.cam[1] % GRID)))
+        with self.world_space() as (dx, dy):
+            self.draw_world(view, hovered, dx, dy)
+        if self.zoom == 1.0:
+            surface.blit(view, (0, CANVAS_TOP), pygame.Rect(0, 0, CANVAS_W, CANVAS_H))
+        else:
+            scaled = pygame.transform.smoothscale(view, (round(vw * self.zoom), round(vh * self.zoom)))
+            surface.blit(scaled, (0, CANVAS_TOP), pygame.Rect(0, 0, CANVAS_W, CANVAS_H))
         self.draw_legend(surface)
 
+        self.draw_panel(surface)
+        self.draw_header(surface)
+        self.draw_softkeys(surface)
+
+        d = self.drag
+        if d and d["moved"] and d["from_inventory"] and not self.in_canvas(d["pos"]):
+            widgets.draw_equipment(surface, self.font, d["eq"], pos=d["pos"], ports=False)
+
+        if self.result:
+            self.draw_result(surface)
+        elif not self.drag and not self.slider and not self.pan:
+            part = self.part_at(self.mouse)
+            if part is not None:
+                widgets.draw_tooltip(surface, self.font, self.mouse, [f"{part.title.upper()}  ${part.price}", part.blurb, "Click to buy; it goes to the inventory."])
+                return
+            hover = hover_eq if self.in_canvas(self.mouse) else (None if self.sell_mode else self.card_at(self.mouse))
+            if hover and hover is not self.selected:
+                lines = widgets.details(hover)
+                spilled = net.spilled_by(hover) if hover in net.equipment else 0.0
+                if spilled > 0.5:
+                    lines = [*lines, f"SPILLED HERE {spilled:,.0f} GAL"]
+                widgets.draw_tooltip(surface, self.font, self.mouse, lines)
+            elif hovered:
+                lines = widgets.pipe_details(hovered, net.last_dt, self.running)
+                widgets.draw_tooltip(surface, self.font, self.mouse, lines)
+
+    def draw_world(self, surface, hovered, dx, dy):
+        """Pipes, units, alarms and the pipe being drawn, in view-surface pixels (units already
+        shifted by (dx, dy) = -cam)."""
         net = self.net
         routes = route_pipes(net.pipes, net.equipment)
-        hovered = self.hovered_pipe()
         colors = {pipe: self.pipe_color(pipe) for pipe in net.pipes}
         flowing = self.running and net.last_dt > 0
         for pipe, (path, _hops) in routes.items():
@@ -463,29 +680,13 @@ class PlayScene(Scene):
             spec = eq.spec if isinstance(eq, Outlet) else None
             widgets.draw_equipment(surface, self.font, eq, highlight=hot, selected=eq is self.selected, spec=spec)
         self.draw_spills(surface)
+        wx, wy = self.wmouse
         if self.pending:
-            pygame.draw.line(surface, theme.PORT_HOT, port_pos(self.pending), self.mouse, 2)
-
-        self.draw_panel(surface)
-        self.draw_header(surface)
-        self.draw_softkeys(surface)
-
-        if self.drag and self.drag["moved"] and self.drag["from_inventory"]:
-            widgets.draw_equipment(surface, self.font, self.drag["eq"], pos=self.drag["pos"], ports=False)
-
-        if self.result:
-            self.draw_result(surface)
-        elif not self.drag and not self.slider:
-            hover = self.equipment_at(self.mouse) if self.in_canvas(self.mouse) else self.card_at(self.mouse)
-            if hover and hover is not self.selected:
-                lines = widgets.details(hover)
-                spilled = net.spilled_by(hover) if hover in net.equipment else 0.0
-                if spilled > 0.5:
-                    lines = [*lines, f"SPILLED HERE {spilled:,.0f} GAL"]
-                widgets.draw_tooltip(surface, self.font, self.mouse, lines)
-            elif hovered:
-                lines = widgets.pipe_details(hovered, net.last_dt, self.running)
-                widgets.draw_tooltip(surface, self.font, self.mouse, lines)
+            pygame.draw.line(surface, theme.PORT_HOT, port_pos(self.pending), (wx + dx, wy + dy), 2)
+        d = self.drag
+        if d and d["moved"] and d["from_inventory"] and self.in_canvas(d["pos"]):
+            gx, gy = self.to_world(d["pos"])
+            widgets.draw_equipment(surface, self.font, d["eq"], pos=(gx + dx, gy + dy), ports=False)
 
     def draw_spills(self, surface):
         """Alarm wherever liquid spilled last step: a red drip and readout at an open outlet, a
@@ -517,7 +718,7 @@ class PlayScene(Scene):
                 if flash:
                     pygame.draw.rect(surface, theme.ALARM, rect.inflate(12, 12), 2)
                 # Below the unit's readouts, or above its tag when that would run off the canvas.
-                y = rect.bottom + 54 if rect.bottom + 82 < CANVAS_BOTTOM else rect.top - 70
+                y = rect.bottom + 54
                 widgets.draw_value_box(surface, self.font, (rect.centerx, y), f"SPILL {gpm:,.0f} GPM", theme.ALARM, theme.ALARM)
                 widgets.draw_text(surface, self.font, (rect.centerx, y + 18), net.spill_reason(key), theme.ALARM)
 
@@ -555,11 +756,53 @@ class PlayScene(Scene):
         for i, item in enumerate(self.run.inventory):
             if self.drag and self.drag["eq"] is item and self.drag["moved"]:
                 continue
-            widgets.draw_card(surface, self.font, self.card_rect(i), item)
+            rect = self.card_rect(i)
+            widgets.draw_card(surface, self.font, rect, item)
+            if self.sell_mode:
+                veil = pygame.Surface(rect.size, pygame.SRCALPHA)
+                veil.fill((90, 10, 10, 150) if rect.collidepoint(self.mouse) else (40, 0, 0, 110))
+                surface.blit(veil, rect.topleft)
+                widgets.draw_text(surface, self.mid, (rect.right - 10, rect.centery), f"SELL ${self.run.sell_price(item):,}", theme.ALARM, "midright")
         surface.set_clip(None)
         if not self.run.inventory:
             widgets.draw_text(surface, self.font, INVENTORY.center, "(all equipment placed)", theme.MUTED)
+        text, ok, left = self.toast
+        if left > 0:  # notice from the parts bin / sell mode, over the bottom of the inventory
+            lines = widgets.wrap(self.font, text, INVENTORY.width - 16)[:2]
+            box = pygame.Rect(INVENTORY.x, INVENTORY.bottom - 10 - 16 * len(lines), INVENTORY.width, 10 + 16 * len(lines))
+            pygame.draw.rect(surface, theme.VALUE_BOX, box)
+            pygame.draw.rect(surface, theme.OK if ok else theme.ALARM, box, 1)
+            for k, line in enumerate(lines):
+                widgets.draw_text(surface, self.font, (box.x + 8, box.y + 5 + 16 * k), line, theme.OK if ok else theme.ALARM, "topleft")
+        self.draw_parts(surface)
         self.draw_faceplate(surface)
+
+    def part_rect(self, i: int) -> pygame.Rect:
+        w = (PARTS.width - 8 - 4 * 4) // 5
+        return pygame.Rect(PARTS.x + 4 + i * (w + 4), PARTS.y + 20, w, PARTS.height - 24)
+
+    def part_at(self, pos):
+        for i, part in enumerate(PART_LIST):
+            if self.part_rect(i).collidepoint(pos):
+                return part
+        return None
+
+    def draw_parts(self, surface):
+        """Parts bin: basic units at fixed prices any time, and a SELL toggle for the inventory."""
+        widgets.draw_frame(surface, self.font, PARTS, "PARTS BIN")
+        for i, part in enumerate(PART_LIST):
+            r = self.part_rect(i)
+            can = part.price <= self.run.money
+            hot = r.collidepoint(self.mouse)
+            pygame.draw.rect(surface, theme.CARD, r)
+            pygame.draw.rect(surface, theme.TAG_TEXT if hot and can else theme.CARD_EDGE, r, 1)
+            icon = pygame.Rect(r.x + 4, r.y + 3, r.width - 8, r.height - 20)
+            widgets.draw_icon(surface, _PART_ICONS[part.key], icon)
+            widgets.draw_text(surface, self.font, (r.centerx, r.bottom - 8), f"${part.price}", theme.WARN if can else theme.MUTED)
+            self.controls.append((r, lambda _p, part=part: self.buy_part(part), None))
+        sell = self.part_rect(len(PART_LIST))
+        widgets.draw_button(surface, self.font, sell, "SELL", theme.KEY_DANGER if self.sell_mode else theme.KEY)
+        self.controls.append((sell, lambda _p: self.toggle_sell(), None))
 
     def draw_faceplate(self, surface):
         rect, eq = FACEPLATE, self.selected
@@ -648,6 +891,7 @@ class PlayScene(Scene):
             ("UNDO ^Z", self.undo, theme.KEY if self.history.undo_stack else theme.KEY_DISABLED, 80),
             ("REDO ^Y", self.redo, theme.KEY if self.history.redo_stack else theme.KEY_DISABLED, 80),
             ("TIDY  [T]", self.tidy_up, theme.KEY, 90),
+            ("FIT  [H]", lambda: self.fit_view(max_zoom=1.0), theme.KEY, 80),
         ]
         for label, action, fill, width in keys:
             rect = pygame.Rect(x, top + 6, width, H - top - 12)
@@ -655,8 +899,9 @@ class PlayScene(Scene):
             self.controls.append((rect, lambda _p, a=action: a(), None))
             x += width + 8
         state = "RUNNING" if self.running else "PAUSED"
-        widgets.draw_text(surface, self.font, (x + 8, top + 14), state, theme.OK if self.running else theme.MUTED, "midleft")
-        hint = "Del/right-click: unit to inventory | F11 fullscreen | Ctrl+Q quit"
+        img = widgets.draw_text(surface, self.font, (x + 8, top + 14), state, theme.OK if self.running else theme.MUTED, "midleft")
+        widgets.draw_text(surface, self.font, (img.right + 14, top + 14), f"ZOOM {self.zoom:.0%}", theme.TAG_TEXT, "midleft")
+        hint = "Wheel zoom | drag/WASD pan | Del: to inventory"
         widgets.draw_text(surface, self.font, (x + 8, top + 33), hint, theme.MUTED, "midleft")
 
     def draw_legend(self, surface):

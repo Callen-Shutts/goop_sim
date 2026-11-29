@@ -2,7 +2,7 @@ import pytest
 
 from goop_sim.sim.chemistry import parse
 from goop_sim.sim.equipment import Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
-from goop_sim.sim.network import Network, Port
+from goop_sim.sim.network import MAX_UNIT_GPM, Network, Port
 from goop_sim.sim.stream import Stream
 
 
@@ -92,7 +92,7 @@ def test_pump_draws_feed_through_reactor_to_outlet():
 
 
 def test_separator_and_splitter_route_by_fraction():
-    src, pump = Feed("F", stock=Stream(A=50, B=50)), fixed_pump("P", 6000)
+    src, pump = Feed("F", stock=Stream(A=50, B=50)), fixed_pump("P", 600)
     sep = Separator("C", top={"A": 0.1, "B": 0.9})
     split = Splitter("S", ratio=0.25)
     top, purge, recycle = Outlet("T"), Outlet("U"), Outlet("V")
@@ -103,7 +103,7 @@ def test_separator_and_splitter_route_by_fraction():
     link(net, sep, split, out=1)
     link(net, split, purge, out=0)
     link(net, split, recycle, out=1)
-    net.step(1)
+    net.step(10)  # 100 gal at 600 GPM
     assert top.received == pytest.approx({"A": 5, "B": 45})
     assert purge.received == pytest.approx({"A": 11.25, "B": 1.25})
     assert recycle.received == pytest.approx({"A": 33.75, "B": 3.75})
@@ -220,15 +220,41 @@ def test_pump_without_outlet_draws_nothing():
     assert pump.flow_gpm == 0
 
 
-def test_loop_without_tank_spills_instead_of_hanging():
-    src, pump, mix, reactor = feed(), fixed_pump("P", 60), Mixer("M"), Reactor("R", reaction=parse("A>B"))
+def test_closed_loop_with_no_exit_overflows_instead_of_hanging():
+    src, pump, mix, reactor = feed(100_000), fixed_pump("P", 60), Mixer("M"), Reactor("R", reaction=parse("A>B"))
     net = build(src, pump, mix, reactor)
     link(net, src, pump)
     link(net, pump, mix, into=0)
     link(net, mix, reactor)
     link(net, reactor, mix, into=1)  # closed loop, no exit
     net.step(1)
-    assert net.spilled_gal == pytest.approx(1)
+    assert net.spilled_gal == 0  # the first gallons just circulate
+    for _ in range(100):
+        net.step(1)
+    assert net.spilled_gal > 0
+    assert reactor.load_gpm <= MAX_UNIT_GPM + 1e-6  # bounded, not runaway
+    key = next(iter(net.spills))
+    assert net.spill_reason(key) == "LOOP HAS NO EXIT"
+
+
+def test_recycle_loop_without_a_tank_reaches_steady_state():
+    """feed -> P -> mixer -> reactor -> splitter: half to PRODUCT, half back to the mixer."""
+    src, pump, mix, out = feed(100_000), fixed_pump("P", 60), Mixer("M"), Outlet("O")
+    reactor = Reactor("R", reaction=parse("A>B"), conversion=0.5, rated_gpm=1000)
+    split = Splitter("S", ratio=0.5)
+    net = build(src, pump, mix, reactor, split, out)
+    link(net, src, pump)
+    link(net, pump, mix, into=0)
+    link(net, mix, reactor)
+    link(net, reactor, split)
+    link(net, split, out, out=0)
+    link(net, split, mix, out=1, into=1)  # recycle, no tank
+    for _ in range(200):
+        net.step(1)
+    assert net.spilled_gal == 0
+    assert out.inflow.total() == pytest.approx(1, rel=1e-3)  # what goes in comes out
+    assert out.inflow["B"] == pytest.approx(2 / 3, rel=1e-3)  # better than 1/2 from one pass
+    assert reactor.load_gpm == pytest.approx(120, rel=1e-3)  # fresh + recycle
 
 
 def test_recycle_through_tank_beats_single_pass():

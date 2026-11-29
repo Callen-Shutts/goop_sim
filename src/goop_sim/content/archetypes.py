@@ -1,0 +1,191 @@
+"""Archetypes: what kind of unit something is, beyond its type.
+
+A store item is not "a pump with random numbers" but a *Booster pump* or a *Metering pump*: an
+archetype with one plain-English trait whose stats follow from it. Rarity (common, uncommon,
+rare) picks how good those stats are within the archetype's profile, so a rare Booster is a
+bigger booster, not a different thing. Rarer items show up more often at later levels.
+
+Units dealt at the start of a run and the free grants are "standard" archetypes.
+"""
+
+import random
+from dataclasses import dataclass
+from typing import Callable
+
+from goop_sim.content.equipment import Namer, column_top, split_lights
+from goop_sim.sim.chemistry import Chemistry, Reaction, side_reaction_for
+from goop_sim.sim.equipment import Equipment, Mixer, Pump, Reactor, Separator, Splitter, Tank
+
+RARITIES = ("common", "uncommon", "rare")
+
+
+def tier(rarity: str) -> int:
+    return RARITIES.index(rarity)
+
+
+def rarity_weights(level: int) -> list[float]:
+    """Odds of (common, uncommon, rare) for a store visit before `level`. Rares get likelier."""
+    rare = min(0.25, 0.04 + 0.04 * (level - 2))
+    common = max(0.35, 0.72 - 0.07 * (level - 2))
+    return [common, 1 - common - rare, rare]
+
+
+def roll_rarity(rng: random.Random, level: int, floor: str = "common") -> str:
+    weights = rarity_weights(level)
+    for i in range(tier(floor)):
+        weights[i] = 0.0
+    return rng.choices(RARITIES, weights=weights)[0]
+
+
+@dataclass(frozen=True)
+class Archetype:
+    key: str  # stored on the unit as `trait`
+    kind: str  # "pump", "tank", "reactor", "column", "splitter", "mixer"
+    title: str
+    blurb: str  # one line: what it is for
+    build: Callable | None = None  # (rng, namer, chem, tier, reaction) -> Equipment; None = standard (dealt, not sold)
+    min_rarity: str = "common"
+    needs_reaction: bool = False  # reactors: which reaction; polisher: which product it purifies
+
+
+def _pick(values, t: int, rng: random.Random, jitter: float = 0.0):
+    """The tier's value, optionally jittered by +-jitter (relative)."""
+    v = values[t]
+    return v * rng.uniform(1 - jitter, 1 + jitter) if jitter else v
+
+
+def _round(x: float, step: float) -> float:
+    return round(x / step) * step
+
+
+# -- builders ------------------------------------------------------------------------
+
+
+def _pump(max_gpm, min_frac):
+    def build(rng, namer, chem, t, reaction=None):
+        top = _round(_pick(max_gpm, t, rng, 0.06), 10)
+        low = max(5, _round(top * _pick(min_frac, t, rng, 0.1), 5))
+        return Pump(namer("P"), min_gpm=low, max_gpm=top)
+
+    return build
+
+
+def _tank(capacity):
+    def build(rng, namer, chem, t, reaction=None):
+        return Tank(namer("TK"), capacity_gal=_round(_pick(capacity, t, rng, 0.08), 250))
+
+    return build
+
+
+def _reactor(conversion, rated, side_chance, volume):
+    def build(rng, namer, chem, t, reaction=None):
+        r = Reactor(
+            namer("R"),
+            reaction=reaction,
+            conversion=round(min(0.97, _pick(conversion, t, rng, 0.03)), 2),
+            rated_gpm=_round(_pick(rated, t, rng, 0.08), 10),
+            volume_gal=volume,
+        )
+        if rng.random() < side_chance[t]:
+            r.side = side_reaction_for(rng, reaction, chem.waste)
+            r.side_conversion = round(rng.uniform(0.03, 0.12), 2)
+        return r
+
+    return build
+
+
+def _column(leak, rated):
+    """`leak` = typical wrong-way share per tier. With a `reaction`, the column separates that
+    reaction's product from its reactants; without, it sorts a random subset of species."""
+
+    def build(rng, namer, chem, t, reaction=None, against=()):
+        lights = split_lights(rng, chem, reaction, against)
+        lo = leak[t]
+        top = column_top(rng, chem, lights, (lo * 0.6, lo * 1.4))
+        return Separator(namer("C"), top=top, rated_gpm=_round(_pick(rated, t, rng, 0.08), 10))
+
+    return build
+
+
+def _splitter(step):
+    def build(rng, namer, chem, t, reaction=None):
+        return Splitter(namer("SP"), step=step[t])
+
+    return build
+
+
+def _mixer(inlets):
+    def build(rng, namer, chem, t, reaction=None):
+        return Mixer(namer("MX"), n_in=inlets)
+
+    return build
+
+
+# Per-tier values are (common, uncommon, rare). Profiles are deliberately lopsided: each archetype
+# is great at one thing and gives something up for it.
+CATALOG: list[Archetype] = [
+    # pumps
+    Archetype("pump.standard", "pump", "Pump", "General purpose."),
+    Archetype("pump.metering", "pump", "Metering pump", "Fine control at low flow.", _pump((150, 200, 260), (0.10, 0.06, 0.03))),
+    Archetype("pump.booster", "pump", "Booster pump", "Moves a lot of liquid, but can't go slow.", _pump((450, 620, 820), (0.45, 0.40, 0.33))),
+    Archetype(
+        "pump.variable", "pump", "Variable-speed pump", "Wide tuning range at a decent size.", _pump((300, 420, 540), (0.10, 0.07, 0.04)), "uncommon"
+    ),
+    # tanks
+    Archetype("tank.standard", "tank", "Tank", "General purpose."),
+    Archetype("tank.surge", "tank", "Surge drum", "Small, cheap buffer for a recycle loop.", _tank((1000, 1500, 2500))),
+    Archetype("tank.storage", "tank", "Storage tank", "Holds a lot.", _tank((8000, 13000, 20000))),
+    # reactors
+    Archetype("reactor.standard", "reactor", "Reactor", "General purpose.", needs_reaction=True),
+    Archetype(
+        "reactor.catalyst", "reactor", "Catalyst bed", "High conversion, low throughput.",
+        _reactor((0.80, 0.86, 0.92), (60, 80, 110), (0.35, 0.15, 0.0), 200), needs_reaction=True,
+    ),
+    Archetype(
+        "reactor.throughput", "reactor", "High-throughput reactor", "Takes big flows, converts less.",
+        _reactor((0.48, 0.55, 0.63), (220, 300, 400), (0.35, 0.2, 0.1), 350), needs_reaction=True,
+    ),
+    Archetype(
+        "reactor.selective", "reactor", "Selective reactor", "Never makes waste.",
+        _reactor((0.62, 0.70, 0.78), (120, 150, 190), (0.0, 0.0, 0.0), 250), needs_reaction=True,
+    ),
+    # columns
+    Archetype("column.standard", "column", "Column", "General purpose."),
+    Archetype("column.sharp", "column", "Sharp-cut column", "Very clean split, low capacity.", _column((0.03, 0.015, 0.007), (90, 120, 160))),
+    Archetype("column.capacity", "column", "High-capacity column", "Fast but sloppy.", _column((0.12, 0.08, 0.05), (300, 420, 560))),
+    Archetype(
+        "column.polisher", "column", "Polisher", "Tiny and nearly perfect: for finishing product.",
+        _column((0.006, 0.004, 0.002), (40, 55, 75)), "uncommon", needs_reaction=True,
+    ),
+    # splitters and mixers
+    Archetype("splitter.standard", "splitter", "Splitter", "Splits a stream two ways in 5% steps."),
+    Archetype("splitter.precision", "splitter", "Precision splitter", "Tunes in 1% steps.", _splitter((0.01, 0.01, 0.01)), "uncommon"),
+    Archetype("mixer.standard", "mixer", "Mixer", "Joins two streams."),
+    Archetype("mixer.manifold", "mixer", "3-way manifold", "Joins three streams in one unit.", _mixer(3), "uncommon"),
+]
+ARCHETYPES = {a.key: a for a in CATALOG}
+_KIND_OF = {Pump: "pump", Tank: "tank", Reactor: "reactor", Separator: "column", Splitter: "splitter", Mixer: "mixer"}
+
+
+def kind_of(eq: Equipment) -> str:
+    return next((k for cls, k in _KIND_OF.items() if isinstance(eq, cls)), "")
+
+
+def archetype_of(eq: Equipment) -> Archetype:
+    """The unit's archetype; units without one count as their kind's standard."""
+    return ARCHETYPES.get(eq.trait) or ARCHETYPES.get(f"{kind_of(eq)}.standard") or Archetype("", "", eq.name, "")
+
+
+def sold(kind: str | None = None) -> list[Archetype]:
+    """Archetypes the store can stock (standard ones are only dealt)."""
+    return [a for a in CATALOG if a.build and (kind is None or a.kind == kind)]
+
+
+def make(arch: Archetype, rng: random.Random, namer: Namer, chem: Chemistry, rarity: str, reaction: Reaction | None = None, against=()) -> Equipment:
+    """Build a unit of `arch` at `rarity` (raised to the archetype's minimum). For a column,
+    `against` lists species it must send the other way from `reaction`'s product."""
+    if tier(rarity) < tier(arch.min_rarity):
+        rarity = arch.min_rarity
+    eq = arch.build(rng, namer, chem, tier(rarity), reaction, against) if against else arch.build(rng, namer, chem, tier(rarity), reaction)
+    eq.trait, eq.rarity = arch.key, rarity
+    return eq

@@ -13,6 +13,7 @@ CHAIN_LENGTH = 4
 TWO_FEED_CHANCE = 0.4
 COEFFICIENTS = [1, 1, 2, 2, 3]
 SECOND_REACTANT_CHANCE = 0.65
+FEED_EXCESS = [0.0, 0.1, 0.2, 0.3]  # two-species feed: how far one feed runs over reaction 1's ratio
 
 
 @dataclass(eq=False)
@@ -104,14 +105,16 @@ class Chemistry:
 def generate_chemistry(rng: random.Random) -> Chemistry:
     """A run's chemistry. The chain is fixed for the whole run and unlocks one reaction per level.
 
-    Reaction 1 makes the first product from the feed. Every later reaction uses at least one
+    Reaction 1 makes the first product from the feed (from both species when the feed has two,
+    so nothing in the feed is inert). Every later reaction uses at least one
     product the plant already makes (any earlier one, newer ones likelier), maybe with one more
     species it has, so each level builds on the plant from before. Stoichiometric coefficients
     are random (1-3).
     """
     if rng.random() < TWO_FEED_CHANCE:
-        major = rng.choice([0.5, 0.6, 0.7])
-        feed = {"A": major, "B": round(1 - major, 2)}
+        # The supplier ships a near-stoichiometric mix for reaction 1 (set once its coefficients
+        # are rolled, below): a big excess of one feed would swamp the first product.
+        feed = {"A": 0.5, "B": 0.5}
     else:
         feed = {"A": 1.0}
     products = list(LETTERS[len(feed) : len(feed) + CHAIN_LENGTH])
@@ -122,8 +125,17 @@ def generate_chemistry(rng: random.Random) -> Chemistry:
     for product in products:
         for _try in range(20):
             if not made:
-                if len(feed) == 2 and rng.random() < 0.6:
-                    reactants = {"A": rng.choice(COEFFICIENTS), "B": rng.choice(COEFFICIENTS)}  # the two feeds combine
+                if len(feed) == 2:
+                    # Both feeds must react: a feed species nothing uses would ride inert into the
+                    # first product, and no starting column or store guarantee accounts for it.
+                    reactants = {"A": rng.choice(COEFFICIENTS), "B": rng.choice(COEFFICIENTS)}
+                    excess = rng.choice(FEED_EXCESS)  # one feed comes in a little over stoichiometric
+                    a, b = reactants["A"], reactants["B"]
+                    if rng.random() < 0.5:
+                        a *= 1 + excess
+                    else:
+                        b *= 1 + excess
+                    feed = {"A": round(a / (a + b), 2), "B": round(1 - round(a / (a + b), 2), 2)}
                 else:
                     reactants = {rng.choice(list(feed)): rng.choice([1, 2, 2, 3])}
             else:

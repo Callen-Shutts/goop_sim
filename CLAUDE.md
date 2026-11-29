@@ -5,11 +5,13 @@ Roguelike chemical-engineering game with an HMI/SCADA look, in Python + pygame-c
 - `docs/DESIGN.md`: game concept, decisions made, open questions
 - `docs/ARCHITECTURE.md`: layers, modules, how to extend
 - `docs/sessions/`: one summary log per working session. Add a new file each session, named by date.
+- `docs/BEATABILITY.md`: how every level is proven beatable (`tools/beatability.py`, `tests/test_beatability.py`)
 
 ## Commands
 
 - Run: `.venv\Scripts\python -m goop_sim`
-- Test: `.venv\Scripts\python -m pytest -q`
+- Test: `.venv\Scripts\python -m pytest -q` (includes the beatability cornerstone, about a minute)
+- Beatability report: `.venv\Scripts\python tools\beatability.py --runs 300` after changing chemistry, contracts, equipment, the store or the reactor model. Every dealt contract must stay beatable.
 - Headless smoke test of the UI: set `SDL_VIDEODRIVER=dummy` and drive `PlayScene.handle_event` with synthetic pygame events.
 
 ## Rules

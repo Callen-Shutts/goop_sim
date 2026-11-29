@@ -1,0 +1,140 @@
+# Economy balance
+
+How the money is tuned, with the simulator that tuned it. Rerun it whenever prices, pay,
+contracts, the store or the archetypes change.
+
+```
+.venv\Scripts\python tools\economy_sim.py --runs 1500          # report for the current constants
+.venv\Scripts\python tools\economy_sim.py --set BASE_PAY=600   # try an override
+.venv\Scripts\python tools\tune_economy.py --runs 150          # grid search (edit GRID / loss in the file)
+```
+
+## Goals
+
+From playtesting (2026-11-26): too much equipment, too much money ("you can almost always buy
+everything in the shop"), no downside to bad shop choices. Targets:
+
+- **10-30% of runs run out of money** (fail) before contract 6; careful players rarely, careless
+  shoppers often. Running dry should feel like a consequence, not bad luck.
+- You can **rarely afford the whole store**.
+- Cash **doesn't snowball**; fewer units cluttering the plant.
+
+## What changed in the rules (so money can matter)
+
+- **Free grant = the new reaction's reactor only.** The free purifying column is gone.
+- **Starting hand = just enough for contract 1** (reactor, purifying column, 2 pumps, tank,
+  splitter); no random extras.
+- **NEEDED guarantee.** If the plant you'll have (owned units + the free reactor) can't reach an
+  order's purity, the store's first slot (and the next, if one column isn't enough) is a column
+  that fixes it, flagged **NEEDED** in red, with a warning on the next-contract panel. It's the
+  cheapest column that works (commons first), so the must-buy is fair; affording it is the run's
+  main money pressure. Rerolls keep the guarantee.
+- **Parts bin** during play: splitter $60, mixer $40, pump (20-200 GPM) $150, tank (2,000 gal)
+  $120, plus SELL mode (inventory units for 50%). Basic plumbing never blocks you; selling junk
+  can rescue a tight spot.
+- **Prices rise 35% per contract** after the first store; rarer units cost more
+  (x1.0 / 1.4 / 1.8); upgrades cost 1.8x their old table.
+- **Pay:** base $675 + $25 per contract (x1.35 per extra order), purity bonus x0.5 (a perfect run
+  earns +50%, was +150%). Start with $325.
+
+## The simulator (`tools/economy_sim.py`)
+
+Each simulated run is a real `RunState`: real chemistry, contracts, store stock and NEEDED
+guarantee, prices, rerolls, sell-back, parts bin and payouts. Only the plant is abstract:
+
+- **Can the plant meet a contract?** `content/capability.py` estimates the best purity the owned
+  units can reach for each order: the best reactor for its reaction sets the leftover reactants;
+  a column counts if it sends the product one way and all reactants the other; two columns in
+  series multiply their leaks; each order needs its own columns. If any order is out of reach at
+  the start of a contract, the run fails ("can't meet spec": the fix wasn't bought, nearly always
+  because it couldn't be afforded).
+- **Delivered purity** = that estimate (now the level solver's design purity) minus a skill-based shortfall (good players up to 4 pts,
+  average up to 8). **Off-spec** 2-15% / 5-30% of the gallons, **spills** 0-5% / 0-12%.
+- **Parts** are needed as the plant grows: a mixer for a two-reactant reaction and usually a
+  pump for each new reaction, a splitter for a new product outlet, the odd tweak later. Spares in
+  the inventory are used first; if cash is short the player sells spares; if still short, the run
+  fails ("can't afford parts").
+- **Players:**
+  - *smart* (good skill): buys NEEDED first (sells spares, rerolls if it helps), keeps $200 for
+    parts, then buys only extras whose purity-bonus gain beats ~40% of their price while keeping
+    a reserve.
+  - *impulsive* (average): notices NEEDED 75% of the time and buys it first; then buys each offer
+    with 60% chance, rerolls for fun 30% of the time.
+  - *frugal* (average): buys only NEEDED.
+  - The headline rate weights them 40 / 30 / 30 (an assumption about players, not measured).
+
+Limits: it doesn't simulate tuning, recycles or flow rates; real play lands below the estimate,
+and players learn. Treat the numbers as relative (this config vs that), not exact.
+
+## Results
+
+Final constants, 1,500 runs per player type, 8 contracts each:
+
+| | fail before contract 6 | fail within 8 | avg contracts done |
+|---|---|---|---|
+| **weighted mix** | **20.7%** | | |
+| smart | 6.6% | 7.5% | 7.66 |
+| impulsive | 52.5% | 66.7% | 5.23 |
+| frugal | 7.9% | 9.2% | 7.61 |
+
+Nearly all failures are "couldn't meet spec" (the NEEDED fix was unaffordable after earlier
+spending); parts almost never end a run now that spares can be sold.
+
+Per store visit (all players):
+
+| before contract | cash after shopping (median) | units owned (mean) | could buy all 3 | NEEDED offer present | NEEDED > cash | NEEDED price (mean) |
+|---|---|---|---|---|---|---|
+| 2 | $696 | 7.9 | 29% | 82% | 0.6% | $502 |
+| 3 | $828 | 11.2 | 23% | 83% | 4.0% | $729 |
+| 4 | $989 | 14.2 | 23% | 81% | 9.1% | $1,089 |
+| 5 | $1,551 | 15.9 | 23% | 62% | 5.1% | $1,264 |
+| 6 | $2,216 | 16.7 | 29% | 56% | 4.0% | $1,607 |
+| 7 | $2,841 | 17.5 | 36% | 58% | 3.5% | $1,846 |
+| 8 | $3,410 | 18.2 | 37% | 58% | 4.7% | $2,155 |
+
+Mean payout: #1 $881, #2 $999, #3 $1,212, #4 $1,425, #5 $1,562, #6 $1,659, #7 $1,725, #8 $1,732.
+
+**Before** (same new store rules, old pay and prices: base $600 + $300/level, bonus x1.5, flat
+prices): ~2-8% failures (only impulsive buyers), could buy the whole store 73% of visits at
+contract 2 and 100% from contract 4, median cash $780 at contract 2 rising to $25,600 by 8.
+
+## After the level solver (2026-11-26)
+
+The NEEDED guarantee and the simulator's "can the plant meet it?" now use the level solver
+(`content/solver.py`, see docs/BEATABILITY.md) instead of the capability estimate, so NEEDED
+offers appear whenever a plant really can't make spec (82-89% of visits before contracts 2-4,
+was 81-83%). Same constants, 400 runs per player type:
+
+| | fail before contract 6 | fail within 8 |
+|---|---|---|
+| **weighted mix** | **23.0%** | |
+| smart | 7.5% | 8.2% |
+| impulsive | 58.0% | 68.5% |
+| frugal | 8.8% | 10.0% |
+
+Still inside the 10-30% target; the whole store is affordable on 16-35% of visits, and median
+cash by contract 8 is $3.2k. No retune needed. (Feed top-ups don't affect money, so the
+simulator skips them; each simulated run now plays the real solver, so the sim runs in parallel.)
+
+## How we got here
+
+1. Baseline with the new rules exposed a bug: the NEEDED guarantee only fixed the strictest
+   order, so multi-order contracts stayed impossible (55% "failures" with plenty of money). The
+   store now hands out fixes slot by slot until the whole contract is meetable.
+2. Fix prices spiked ($1,200-4,200) because the fix rolled a random rarity. It's now the cheapest
+   column that works.
+3. A grid search over pay, bonus, price growth and start money found no setting that was tight
+   early *and* not loose late: money piled up after the reaction chain ends. Raising the price of
+   nice-to-haves (rarity premiums, upgrades) separated "buying junk hurts" from "the store is too
+   cheap" without making the NEEDED fix (a common) unaffordable.
+4. Allowing sell-back mid-contract (the parts bin's SELL mode) turned "can't afford a $40 mixer"
+   failures into real overspending failures.
+5. Candidates were compared at 400 runs per player type and the pick validated on 1,000+ fresh
+   seeds.
+
+## Open
+
+- Late game: careful players still bank ~$3.4k by contract 8 (can buy everything ~37% of
+  visits). If runs get an end (e.g. contract 8 = run complete), that's fine; if they stay
+  endless, consider stronger price growth past the chain or a late-game money sink.
+- The 40/30/30 player mix is a guess; playtest data should replace it.

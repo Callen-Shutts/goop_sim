@@ -14,10 +14,10 @@ FEED_GAL = 15_000  # generous: tuning a plant live wastes feed
 
 # Money. Pay rewards purity above spec, never extra quantity. Waste costs money, time doesn't,
 # so slow or odd settings are safe to explore; sloppy product is what hurts.
-BASE_PAY = 600
-PAY_PER_LEVEL = 300
+BASE_PAY = 675  # economy constants tuned with tools/economy_sim.py (see docs/BALANCE.md)
+PAY_PER_LEVEL = 25
 PAY_PER_EXTRA_ORDER = 0.35  # base pay multiplier added for each order beyond the first
-PURITY_BONUS = 1.5  # bonus = base * PURITY_BONUS * (how far from spec toward 100% pure)
+PURITY_BONUS = 0.5  # bonus = base * PURITY_BONUS * (how far from spec toward 100% pure)
 OFFSPEC_FEE = 0.08  # $ per gallon rejected at a PRODUCT outlet
 SPILL_FEE = 0.15  # $ per gallon spilled
 PAY_FLOOR = 0.2  # completing a contract always pays at least this share of base
@@ -57,6 +57,7 @@ class Contract:
     orders: list[Order]
     feed: Stream
     base_pay: float
+    rolled_feed: Stream | None = None  # the feed as rolled, before RunState.ensure_feed tops it up
 
     def check(self, outlets) -> bool:
         return all(order.met(outlet) for order, outlet in zip(self.orders, outlets))
