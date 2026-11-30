@@ -7,8 +7,12 @@ Roguelike chemical-engineering game with an HMI/SCADA look, in Python + pygame-c
 - `docs/sessions/`: one summary log per working session. Add a new file each session, named by date.
 - `docs/SUMMARY.md`: detailed summary of the solver, store, economy and all recent work
 - `docs/BEATABILITY.md`: how every level is proven beatable (`tools/beatability.py`, `tests/test_beatability.py`)
+- `CONTRIBUTING.md`: code standards, the gate, coverage floors, definition of done. Work is done when `tools/check.py --gate` passes on the last commit.
 
 ## Commands
+
+- Setup: `uv sync` (venv from `uv.lock`), then `uv run pre-commit install` once per clone
+- Every check: `uv run python tools/check.py` (working tree) or `--gate` (what the push hook runs); `tools/check.py lint tests` for some steps
 
 - Run: `.venv\Scripts\python -m goop_sim`
 - Test: `.venv\Scripts\python -m pytest -q` (includes the beatability cornerstone, about a minute)

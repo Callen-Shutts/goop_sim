@@ -1,6 +1,6 @@
 # Architecture
 
-Python 3.11+ (venv uses 3.12), pygame-ce. Package in `src/goop_sim/`, installed editable into `.venv`.
+Python 3.11+ (`.python-version` pins the venv to 3.11), pygame-ce. Package in `src/goop_sim/`, installed editable into `.venv` by `uv sync` from `uv.lock`, which also pins the dev tools. Tool config (ruff, mypy, import-linter contracts for the layers below, coverage, pytest markers) is in `pyproject.toml`; the working rules are in `CONTRIBUTING.md`.
 
 ## Layers (dependencies point downward only)
 
@@ -72,6 +72,9 @@ sim/      pure simulation, NO pygame import. Unit-tested.
 
 - `beatability.py`: plays runs "on rails" (dealt hand + NEEDED offers + free reactor only) and has `solver.verify` build and run a plant for every contract in the real Network; reports how many runs beat every contract, NEEDED offers bought and feed top-ups per contract, and each failure with its seed (`--seed N` replays one run contract by contract). Parallel over all cores.
 - `economy_sim.py`: Monte Carlo of the run economy (real RunState/store/payouts, plant abstracted by the level solver; feed top-ups skipped; parallel), three player policies, report of failure rates, cash, clutter and store affordability per contract; `--set NAME=value` overrides. `tune_economy.py`: grid search scored against the targets. See docs/BALANCE.md.
+- `check.py`: every quality check, cheapest first: `lint` (ruff, format, import-linter, `uv lock --check`), `types` (mypy, advisory until Phase 2), `tests` (pytest with branch coverage and the per-layer floors in `LAYER_GATES`, run on `NEWEST_PYTHON` in `.venv-newest` because coverage there is about 4x cheaper than on 3.11), `diff` (diff-cover against main), `floor` (the tests again on Python 3.11 in `.venv`), `e2e` (build the wheel, install it in a fresh venv, launch it with `--frames`), `rules` (300-run beatability). `--gate` is the pre-push hook: refuses a dirty tree, skips a tree that already passed (`passed/<tree hash>` under `.git/goop-check/`, shared by all worktrees) and runs `rules` only when the tree hashes of `RULES_PATHS` changed since `rules-pass.json`. Writes the summary table as Markdown.
+- `nightly.py`: the nightly run, standard library only. Fetches, makes a detached worktree of origin/main in `%LOCALAPPDATA%\goop_sim_ci\work` with a fresh `uv sync --locked` venv, runs `check.py --gate --no-cache --keep-going` there, then beatability on 300 new seeds (night N = seeds N*300...), writes `runs/<date>/summary.md`, `latest.md` and `state.json` (read by `check.py`'s failure banner), keeps 30 runs. Started by the Claude scheduled task `goop-nightly`.
+- `main.py --frames N` quits after N frames; `tests/test_launch.py` (marker `e2e`) launches `python -m goop_sim --frames 120` headless as a subprocess and expects a clean exit.
 
 ## Tests
 

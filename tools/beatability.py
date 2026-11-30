@@ -27,9 +27,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from goop_sim.content import solver  # noqa: E402
-from goop_sim.run.contract import FEED_GAL  # noqa: E402
-from goop_sim.run.state import RunState  # noqa: E402
+from goop_sim.content import solver
+from goop_sim.run.contract import FEED_GAL
+from goop_sim.run.state import RunState
 
 LEVELS = 8
 DT = 10.0  # seconds per Network step for bulk checks (the game uses 2; results agree closely)
@@ -144,7 +144,9 @@ def summary(reports: list[RunReport], levels: int = LEVELS) -> str:
     return "\n".join(lines)
 
 
-def main():
+def main() -> int:
+    """Exit status: 0 when every run beat every contract, 1 when any run got stuck (the gate and
+    the nightly rely on this)."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runs", type=int, default=300)
     ap.add_argument("--levels", type=int, default=LEVELS)
@@ -159,12 +161,13 @@ def main():
         for lv in r.levels:
             print(f"  #{lv.level} {'OK  ' if lv.ok else 'FAIL'} {lv.reason:6} {lv.contract}  NEEDED bought {lv.needed_bought}, "
                   f"feed x{lv.feed_scale}  plan {lv.plan_purity} real {lv.real_purity} delivered {lv.delivered} {lv.note}")
-        return
+        return 0 if r.stuck_at is None else 1
     t0 = time.time()
     reports = run_many(args.runs, args.levels, args.dt, args.seed0, args.jobs)
     print(summary(reports, args.levels))
     print(f"\n({time.time() - t0:.0f}s)")
+    return 0 if all(r.stuck_at is None for r in reports) else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
