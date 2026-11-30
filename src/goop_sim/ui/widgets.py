@@ -5,7 +5,7 @@ import math
 import pygame
 
 from goop_sim.content.archetypes import archetype_of
-from goop_sim.sim.equipment import Equipment, Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import Decanter, Equipment, Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
 from goop_sim.sim.network import Port
 from goop_sim.sim.stream import Stream
 from goop_sim.ui import theme
@@ -189,6 +189,22 @@ def draw_pipe(surface, points, fill, flow_gpm: float, t: float, highlight=False)
         run += length
 
 
+def color_at(points, fill, point):
+    """Color of the liquid at `point` (one of `points`) along a pipe drawn through `points`, or
+    None where that part of the pipe is still empty."""
+    run, at = 0.0, None
+    for a, b in zip(points, points[1:]):
+        if a == point:
+            at = run
+            break
+        run += pygame.Vector2(a).distance_to(b)
+    total = sum(pygame.Vector2(a).distance_to(b) for a, b in zip(points, points[1:]))
+    if at is None or total <= 0:
+        return None
+    f = at / total
+    return next((color for f0, f1, color in fill if f0 - 1e-9 <= f <= f1 + 1e-9), None)
+
+
 def draw_hop(surface, arc, color, highlight=False):
     """Redraw a line-jump arc on top of the pipe it crosses, with a background gap around it."""
     pygame.draw.lines(surface, theme.BACKGROUND, False, arc, 14)
@@ -246,6 +262,10 @@ def draw_body(surface, eq: Equipment, rect: pygame.Rect, font=None):
         elif small:
             pygame.draw.rect(surface, theme.PALETTE[0], (glass.x, glass.centery, glass.width, glass.height // 2))
         pygame.draw.rect(surface, theme.OUTLINE, glass, 1)
+        if eq.level_control and not small:  # level setpoint: a line across the glass and a pointer
+            sy = glass.bottom - round(glass.height * eq.level_sp)
+            pygame.draw.line(surface, theme.TAG_TEXT, (glass.x, sy), (glass.right - 1, sy), 1)
+            pygame.draw.polygon(surface, theme.TAG_TEXT, [(rect.x - 1, sy - 4), (rect.x + 5, sy), (rect.x - 1, sy + 4)])
     elif isinstance(eq, Pump):
         r = min(rect.width, rect.height) // 2
         c = rect.center
@@ -279,6 +299,13 @@ def draw_body(surface, eq: Equipment, rect: pygame.Rect, font=None):
             if color and h > 0:
                 pygame.draw.rect(surface, color, (glass.x, glass.bottom - h, glass.width, h))
             pygame.draw.rect(surface, theme.OUTLINE, glass, 1)
+    elif isinstance(eq, Decanter):  # a horizontal drum: organic layer over the aqueous one
+        draw_vessel(surface, rect, rect.height // 2)
+        mid = rect.centery + 2
+        pygame.draw.line(surface, theme.VESSEL_DARK, (rect.x + rect.height // 3, mid), (rect.right - rect.height // 3, mid), 2)
+        weir = pygame.Rect(0, 0, 3, rect.height // 2)
+        weir.midbottom = (rect.x + rect.width * 2 // 3, rect.bottom - 3)
+        pygame.draw.rect(surface, theme.VESSEL_DARK, weir)
     elif isinstance(eq, Separator):
         draw_vessel(surface, rect, rect.width // 2)
         gap = max(4, rect.height // 11)
@@ -342,8 +369,14 @@ def draw_equipment(surface, font, eq: Equipment, pos=None, ports=True, highlight
     elif isinstance(eq, Separator):
         draw_text(surface, font, (rect.centerx, rect.y - 12), eq.name, theme.TAG_TEXT)
         _draw_load(surface, font, (rect.centerx, rect.bottom + 12), eq)
+        if eq.distills:  # the cut: light key | heavy key
+            light, heavy = eq.keys
+            draw_value_box(surface, font, (rect.centerx, rect.bottom + 32), f"{light}|{heavy} R{eq.reflux:g}", theme.TAG_TEXT)
+        elif isinstance(eq, Decanter):
+            draw_value_box(surface, font, (rect.centerx, rect.bottom + 32), "ORG/AQ", theme.TAG_TEXT)
         if ports:
-            for i, (text, dy) in enumerate((("TOP", -13), ("BTM", 13))):
+            labels = (("ORG", -13), ("AQ", 13)) if isinstance(eq, Decanter) else (("TOP", -13), ("BTM", 13))
+            for i, (text, dy) in enumerate(labels):
                 x, y = port_pos(Port(eq, "out", i), pos)
                 draw_text(surface, font, (x + 6, y + dy), text, theme.MUTED, "midleft")
     elif isinstance(eq, Splitter):
@@ -353,6 +386,15 @@ def draw_equipment(surface, font, eq: Equipment, pos=None, ports=True, highlight
         draw_text(surface, font, (rect.centerx, rect.y - 12), eq.name, theme.TAG_TEXT)
     elif isinstance(eq, Feed):
         draw_value_box(surface, font, (rect.centerx - 8, rect.bottom - 14), f"{eq.stock.total():,.0f} GAL")
+        y = rect.bottom + 12
+        if eq.price:
+            draw_text(surface, font, (rect.centerx - 8, y), f"${eq.price:.2f}/GAL", theme.WARN)
+            y += 14
+        total = eq.stock.total()
+        main = eq.stock.dominant()
+        if main and eq.stock.fraction(main) < 0.9995:  # a contaminated feed shows what is in it
+            parts = sorted(((v / total, k) for k, v in eq.stock.items() if v / total > 0.0005), reverse=True)
+            draw_text(surface, font, (rect.centerx - 8, y), "  ".join(f"{k} {f:.0%}" for f, k in parts), theme.WARN)
     elif isinstance(eq, Outlet):
         if spec:
             species, purity = spec
@@ -377,9 +419,10 @@ def draw_equipment(surface, font, eq: Equipment, pos=None, ports=True, highlight
 
 def _draw_load(surface, font, center, eq):
     """Load vs rating; turns red when the unit is pushed past it."""
-    over = eq.load_gpm > eq.rated_gpm + 0.5
+    rated = eq.capacity_gpm if isinstance(eq, Separator) else eq.rated_gpm
+    over = eq.load_gpm > rated + 0.5
     color = theme.ALARM if over else theme.VALUE_TEXT
-    draw_value_box(surface, font, center, f"{eq.load_gpm:.0f}/{eq.rated_gpm:.0f} GPM", color, theme.ALARM if over else theme.VALUE_EDGE)
+    draw_value_box(surface, font, center, f"{eq.load_gpm:.0f}/{rated:.0f} GPM", color, theme.ALARM if over else theme.VALUE_EDGE)
 
 
 def draw_icon(surface, eq: Equipment, box: pygame.Rect):
@@ -398,6 +441,10 @@ def describe(eq: Equipment) -> str:
     if isinstance(eq, Reactor):
         side = "*" if eq.side else ""
         return f"{eq.reaction.label} {eq.conversion:.0%}{side} <{eq.rated_gpm:.0f}"
+    if isinstance(eq, Decanter):
+        return f"DECANTER {1 - eq.leak:.0%} BY PHASE <{eq.rated_gpm:.0f}"
+    if isinstance(eq, Separator) and eq.distills:
+        return f"COLUMN {eq.stages:.0f} STAGES <{eq.rated_gpm:.0f}"
     if isinstance(eq, Separator):
         tops = "".join(s for s, f in eq.top.items() if f >= 0.5)
         return f"COLUMN TOP:{tops or '-'} <{eq.rated_gpm:.0f}"
@@ -435,7 +482,8 @@ def _details(eq: Equipment) -> list[str]:
         state = "RUNNING" if eq.running else "STOPPED"
         return [f"{eq.name}  PUMP", f"RANGE {eq.min_gpm:.0f}-{eq.max_gpm:.0f} GPM", f"SP {eq.setpoint_gpm:.0f} GPM  {state}", "Pulls from a FEED or TANK."]
     if isinstance(eq, Tank):
-        return [f"{eq.name}  TANK", f"CAP {eq.capacity_gal:,.0f} GAL", *composition_lines(eq.content)]
+        lic = f"LIC AUTO: HOLDS {eq.level_sp:.0%}" if eq.level_control else "LIC OFF: PUMP AT ITS SETPOINT"
+        return [f"{eq.name}  TANK", f"CAP {eq.capacity_gal:,.0f} GAL", lic, *composition_lines(eq.content)]
     if isinstance(eq, Reactor):
         lines = [f"{eq.name}  REACTOR", f"{eq.reaction.label}", f"CONVERSION {eq.conversion:.0%}", f"RATED {eq.rated_gpm:.0f} GPM"]
         if eq.volume_gal:
@@ -449,20 +497,32 @@ def _details(eq: Equipment) -> list[str]:
         lines.append("Over rating: less conversion")
         return lines
     if isinstance(eq, Separator):
-        items = [f"{s}{f:4.0%}" for s, f in eq.top.items()]
-        lines = [f"{eq.name}  COLUMN", "SHARE SENT TO TOP:"]
+        order = eq.props.ladder if eq.props is not None else list(eq.top)
+        items = [f"{s}{eq.top[s]:4.0%}" for s in order if s in eq.top]
+        if isinstance(eq, Decanter):
+            lines = [f"{eq.name}  DECANTER", "BY PHASE: ORGANIC UP, AQUEOUS DOWN", "SHARE SENT TO TOP (ORG):"]
+        elif eq.distills:
+            light, heavy = eq.keys
+            lines = [f"{eq.name}  COLUMN  {eq.stages:.0f} STAGES", f"CUT {light}|{heavy}  REFLUX {eq.reflux:g}", "SHARE SENT TO TOP:"]
+        else:
+            lines = [f"{eq.name}  COLUMN", "SHARE SENT TO TOP:"]
         lines += [" " + "  ".join(items[i : i + 3]) for i in range(0, len(items), 3)]
-        lines.append(f"RATED {eq.rated_gpm:.0f} GPM")
-        if eq.load_gpm > eq.rated_gpm + 0.5:
+        lines.append(f"CAPACITY {eq.capacity_gpm:.0f} GPM")
+        if eq.load_gpm > eq.capacity_gpm + 0.5:
             lines.append("FLOODING: splits smearing")
-        lines.append("Over rating: sloppier split")
+        lines.append("Over capacity: sloppier split")
         return lines
     if isinstance(eq, Splitter):
         return [f"{eq.name}  SPLITTER", f"TOP {eq.ratio:.0%} / BTM {1 - eq.ratio:.0%}", f"TUNES IN {eq.step:.0%} STEPS"]
     if isinstance(eq, Mixer):
         return [f"{eq.name}  MIXER", f"Joins {eq.n_in} streams."]
     if isinstance(eq, Feed):
-        return [f"{eq.name}  REMAINING", *composition_lines(eq.stock)]
+        lines = [f"{eq.name}  REMAINING", *composition_lines(eq.stock)]
+        if eq.price:
+            lines[1:1] = [f"BOUGHT AT ${eq.price:.2f}/GAL", f"DRAWN {eq.drawn_gal:,.0f} GAL = ${eq.price * eq.drawn_gal:,.0f}"]
+        elif eq.stocked_gal <= 0:
+            lines.insert(1, "NOT SUPPLIED THIS CONTRACT")
+        return lines
     if isinstance(eq, Outlet):
         lines = [f"{eq.name}  RECEIVED", *composition_lines(eq.received)]
         if eq.spec:

@@ -1,6 +1,7 @@
 import pygame
 
-from goop_sim import settings
+from goop_sim import prefs, settings
+from goop_sim.run import saves
 from goop_sim.run.state import RunState
 from goop_sim.scenes import play, store
 from goop_sim.scenes.play import PlayScene
@@ -31,18 +32,29 @@ _POS_EVENTS = (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)
 
 
 class Game:
-    def __init__(self, seed: int | None = None, fullscreen: bool = settings.FULLSCREEN):
+    """Owns the window and the current scene. Starts on the title screen unless given a seed (or
+    `title=False`), which goes straight into a new run."""
+
+    def __init__(self, seed: int | None = None, fullscreen: bool | None = None, title: bool | None = None):
         pygame.init()
-        self.fullscreen = fullscreen
-        self.user_scale = settings.UI_SCALE  # None = automatic
+        saved = prefs.load()
+        self.fullscreen = saved["fullscreen"] if fullscreen is None else fullscreen
+        self.user_scale = saved["ui_scale"]  # None = automatic
         self.window = self._open_window()
         pygame.display.set_caption(settings.TITLE)
         self.clock = pygame.time.Clock()
         self.running = True
         self.frame = None  # layout-sized surface when the UI is scaled; None = draw straight to the window
         self.scale = 1.0
+        self.scene = None
+        self.run_state: RunState | None = None
+        self.overlay = None  # the pause menu, drawn over the scene and given its events
+        self.since_autosave = 0.0
         self.apply_size()
-        self.new_run(seed)
+        if title if title is not None else seed is None:
+            self.to_title()
+        else:
+            self.new_run(seed)
 
     # -- window -----------------------------------------------------------
 
@@ -67,6 +79,8 @@ class Game:
         scene = getattr(self, "scene", None)
         if scene is not None and hasattr(scene, "on_resize"):
             scene.on_resize()
+        if getattr(self, "overlay", None) is not None:
+            self.overlay.on_resize()
 
     @property
     def layout_size(self) -> tuple[int, int]:
@@ -76,6 +90,7 @@ class Game:
         self.fullscreen = not self.fullscreen
         self.window = self._open_window()
         self.apply_size()
+        prefs.save(fullscreen=self.fullscreen)
 
     def change_ui_scale(self, step: int) -> None:
         """Ctrl+Plus / Ctrl+Minus: bigger or smaller UI (0 = back to automatic)."""
@@ -86,6 +101,7 @@ class Game:
             current = self.scale if self.user_scale is None else self.user_scale
             self.user_scale = min(hi, max(lo, round((current + step * settings.UI_SCALE_STEP) * 4) / 4))
         self.apply_size()
+        prefs.save(ui_scale=self.user_scale)
         say = getattr(self.scene, "say", None)
         if say:
             mode = "AUTO" if self.user_scale is None else f"{self.scale:g}x"
@@ -116,12 +132,92 @@ class Game:
 
     def new_run(self, seed: int | None = None) -> None:
         self.run_state = RunState(seed)
-        self.scene = PlayScene(self, self.run_state)
+        self.change_scene(PlayScene(self, self.run_state))
 
     def change_scene(self, scene) -> None:
+        """Show `scene`. Entering a run's screen (a contract starting, the store opening, a run
+        loaded) autosaves."""
         self.scene = scene
+        self.overlay = None
         if hasattr(scene, "on_resize"):
             scene.on_resize()
+        self.autosave()
+
+    # -- saving -----------------------------------------------------------
+
+    def save_record(self) -> dict | None:
+        """What the current scene wants saved with the run; None when there is nothing to save
+        (title screen, a run that is over)."""
+        record = getattr(self.scene, "scene_record", None)
+        return record() if record else None
+
+    def save_to(self, slot: str) -> str | None:
+        """Save the run on screen to `slot`. Returns an error message, or None if it worked."""
+        record = self.save_record()
+        if record is None:
+            return "Nothing to save."
+        try:
+            saves.write(slot, self.scene.run, record)
+        except OSError as exc:
+            return f"Couldn't save: {exc.strerror or exc}"
+        if slot == saves.AUTOSAVE:
+            self.since_autosave = 0.0
+        return None
+
+    def autosave(self) -> None:
+        if self.save_record() is not None:
+            error = self.save_to(saves.AUTOSAVE)
+            say = getattr(self.scene, "say", None)
+            if error and say:
+                say(error, False)
+
+    def load_slot(self, slot: str) -> str | None:
+        """Load a save and show the screen it was saved on. Returns an error message, or None."""
+        from goop_sim.scenes.store import StoreScene
+
+        try:
+            run, record = saves.load(slot)
+        except saves.SaveError as exc:
+            return str(exc)
+        self.run_state = run
+        scene = StoreScene(self, run) if record.get("scene") == "store" else PlayScene(self, run)
+        if hasattr(scene, "restore"):
+            scene.restore(record)
+        self.change_scene(scene)
+        return None
+
+    def continue_run(self) -> str | None:
+        info = saves.newest()
+        return self.load_slot(info.slot) if info else "No saved run."
+
+    def to_title(self) -> None:
+        """Back to the title screen (the run on screen is autosaved first)."""
+        from goop_sim.scenes.title import TitleScene
+
+        self.autosave()
+        self.change_scene(TitleScene(self))
+
+    def quit(self) -> None:
+        self.autosave()
+        self.running = False
+
+    def open_menu(self) -> None:
+        from goop_sim.scenes.menu import PauseMenu
+
+        if hasattr(self.scene, "run"):
+            self.overlay = PauseMenu(self)
+
+    def escape(self, event: pygame.event.Event) -> None:
+        """Esc: close the menu's sub-page or the menu; else let the scene cancel what it is doing;
+        with nothing to cancel, open the pause menu (the title screen handles Esc itself)."""
+        if self.overlay is not None:
+            self.overlay.escape()
+        elif getattr(self.scene, "cancel", None) and self.scene.cancel():
+            pass
+        elif hasattr(self.scene, "run"):
+            self.open_menu()
+        else:
+            self.scene.handle_event(event)
 
     def handle_key(self, event: pygame.event.Event) -> bool:
         """Window-level keys. True if handled."""
@@ -129,7 +225,9 @@ class Game:
         if event.key == pygame.K_F11:
             self.toggle_fullscreen()
         elif ctrl and event.key == pygame.K_q:
-            self.running = False
+            self.quit()
+        elif event.key == pygame.K_ESCAPE:
+            self.escape(event)
         elif ctrl and event.key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
             self.change_ui_scale(1)
         elif ctrl and event.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
@@ -140,19 +238,45 @@ class Game:
             return False
         return True
 
+    def handle_event(self, event: pygame.event.Event) -> None:
+        if event.type == pygame.QUIT:
+            self.quit()
+        elif event.type == pygame.VIDEORESIZE:
+            self.apply_size()
+        elif event.type == pygame.KEYDOWN and self.handle_key(event):
+            pass
+        elif self.overlay is not None:
+            self.overlay.handle_event(self.to_layout(event))
+        else:
+            self.scene.handle_event(self.to_layout(event))
+
+    def update(self, dt: float) -> None:
+        """One frame of logic. The pause menu stops the scene (and the plant) while it is open."""
+        if self.overlay is not None:
+            self.overlay.update(dt)
+            return
+        self.scene.update(dt)
+        self.since_autosave += dt
+        if self.since_autosave >= settings.AUTOSAVE_SECONDS:
+            self.since_autosave = 0.0
+            self.autosave()
+
+    def draw(self) -> None:
+        surface = self.frame or self.window
+        self.scene.draw(surface)
+        if self.overlay is not None:
+            self.overlay.draw(surface)
+
     def run(self) -> None:
         while self.running:
             dt = self.clock.tick(settings.FPS) / 1000
             for event in pygame.event.get():
-                if event.type == pygame.QUIT:
-                    self.running = False
-                elif event.type == pygame.VIDEORESIZE:
-                    self.apply_size()
-                elif event.type == pygame.KEYDOWN and self.handle_key(event):
-                    pass
-                else:
-                    self.scene.handle_event(self.to_layout(event))
-            self.scene.update(dt)
-            self.scene.draw(self.frame or self.window)
+                self.handle_event(event)
+                if not self.running:
+                    break
+            if not self.running:
+                break
+            self.update(dt)
+            self.draw()
             self.present()
         pygame.quit()

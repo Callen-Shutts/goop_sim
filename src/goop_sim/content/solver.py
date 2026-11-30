@@ -2,7 +2,7 @@
 
 1. `solve` searches plant designs with the units' own steady-state math (Reactor.react and the
    columns' split fractions) and returns the best `Plan`. It is fast enough to call from the store.
-2. `verify` builds that plan as a real `Network` (feed, one pump, splitters, mixers, the chosen
+2. `verify` builds that plan as a real `Network` (a pump per raw feed, splitters, mixers, the chosen
    reactors and columns, PRODUCT and WASTE outlets), tunes its splitters in the parts bin's 5%
    steps, then runs the whole contract through `Network.step` with real holdup and grading and
    reports whether every order was met.
@@ -11,15 +11,16 @@ The plant it builds is a canonical one, a lower bound on what a player can do (n
 tanks, at most MAX_TRAIN columns in series per product):
 
   * every reaction the contract needs gets one reactor (any owned one for that reaction);
-  * the reactor is fed by its sources (the raw feed and/or the purified streams of earlier
-    reactions), mixed at a ratio the search picks;
+  * the reactor is fed by its sources (raw feeds, each from its own inlet, and/or the purified
+    streams of earlier reactions), mixed at a ratio the search picks;
   * its outlet goes through a train of columns, keeping the product's side of each; the other
     sides go to WASTE;
   * the purified stream is split between its PRODUCT outlet (if ordered) and the reactors that
     consume it.
 
 Pumps, splitters, mixers and tanks come from the parts bin and are assumed available. Only
-reactors and columns are scarce: those must be in `owned`.
+reactors and columns are scarce: those must be in `owned`. A bought intermediate (Contract.bought)
+is never used: every contract must be beatable without paying for one.
 
 So `verify(...).ok` means "provably beatable with this equipment". The beatability tests run
 whole runs through this (see tests/test_beatability.py and tools/beatability.py).
@@ -30,11 +31,11 @@ import math
 from dataclasses import dataclass, field
 from itertools import combinations
 
-from goop_sim.sim.equipment import Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter
+from goop_sim.sim.equipment import REFLUX_DEFAULT, REFLUX_MAX, Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter
 from goop_sim.sim.network import Network, Port
 from goop_sim.sim.stream import Stream
 
-FEED_BUDGET = 0.85  # a plan may use at most this share of the contract's feed (holdup, start-up)
+FEED_BUDGET = 0.85  # a plan may use at most this share of each raw feed (holdup, start-up)
 PURITY_MARGIN = 0.02  # the design must clear each order's purity by this much (room for tuning and step size)
 SHARE_GRID = [i / 20 for i in range(1, 20)]  # mixing ratios tried for a reactor with two sources
 SHARE_SLOP = 0.05  # a design must hold its purity with the mixing ratio this far off in either
@@ -42,7 +43,7 @@ SHARE_SLOP = 0.05  # a design must hold its purity with the mixing ratio this fa
 MAX_TRAIN = 3  # columns in series per product
 BEAM = 5  # designs kept per reaction (Pareto front) before branching
 BRANCH = 3  # designs explored per reaction in the depth-first search
-MAX_RELEVANT = 5  # columns considered per reaction (the most useful ones)
+MAX_RELEVANT = 8  # column settings considered per reaction (the most useful ones)
 MAX_REACTORS = 2  # reactors considered per reaction (highest conversion, least side reaction)
 TRACE = 0.002  # contaminant share below which a column isn't worth adding for it
 SPLIT_STEP = 0.05  # parts-bin splitter
@@ -59,14 +60,15 @@ class Train:
 
     reaction: object
     reactor: Reactor
-    sources: list  # "feed" or the Reaction whose purified product is used
+    sources: list  # a raw species (its FEED inlet) or the Reaction whose purified product is used
     share: float  # share of the inlet volume from sources[0] (1.0 with one source)
     columns: tuple
     keep_top: tuple  # per column: True if the product leaves by the top
+    configs: tuple  # per column: (cut, reflux) for a distillation column, None for a fixed one
     comp: Stream  # composition of the purified product stream, per gallon
     robust_purity: float  # worst purity with the mixing ratio SHARE_SLOP off either way
     gain: float  # gallons of purified stream per gallon into the reactor
-    cost: float  # gallons of raw feed per gallon of purified stream (upstream included)
+    cost: Stream  # gallons of each raw feed per gallon of purified stream (upstream included)
     used: frozenset  # columns used by this train and everything upstream of it
     upstream: dict  # reaction -> Train for every train this one depends on
 
@@ -80,9 +82,9 @@ class Train:
 
     @property
     def unit_cost(self) -> float:
-        """Gallons of raw feed per gallon of the product itself (junk doesn't count)."""
+        """Gallons of raw feed (all inlets) per gallon of the product itself (junk doesn't count)."""
         p = self.comp.fraction(self.product)
-        return self.cost / p if p > 1e-9 else math.inf
+        return self.cost.total() / p if p > 1e-9 else math.inf
 
 
 @dataclass(eq=False)
@@ -90,8 +92,12 @@ class Plan:
     trains: dict  # reaction -> Train, for every reaction the contract needs (missing = no reactor)
     orders: list
     purities: list[float]  # steady-state purity at each order's outlet
-    feed_needed: float  # gallons of feed to deliver every order
-    feed_available: float
+    feed_needed: Stream  # gallons of each raw feed to deliver every order
+    feed_available: Stream
+
+    @property
+    def feed_short(self) -> bool:
+        return any(v > self.feed_available.get(s, 0.0) for s, v in self.feed_needed.items())
 
     @property
     def purity_unmet(self) -> list:
@@ -103,7 +109,7 @@ class Plan:
     def unmet(self) -> list:
         """Orders the design can't meet, strictest first (all of them if feed runs short)."""
         bad = [o for o, p in zip(self.orders, self.purities) if p < o.purity + PURITY_MARGIN]
-        if not bad and self.feed_needed > self.feed_available:
+        if not bad and self.feed_short:
             bad = list(self.orders)
         return sorted(bad, key=lambda o: -o.purity)
 
@@ -120,7 +126,7 @@ class Plan:
 
 
 def reaction_making(chem, species):
-    """The chain reaction that makes `species` (None for feed species)."""
+    """The chain reaction that makes `species` (None for raw materials)."""
     return next((r for r in chem.chain if species in r.products), None)
 
 
@@ -142,14 +148,13 @@ def needed_reactions(chem, species_list) -> list:
 
 
 def sources_of(chem, reaction) -> list:
+    """What feeds `reaction`'s reactor: a raw species (its own FEED inlet), or the reaction making
+    a product (at most two: reactions have at most two reactants)."""
     out = []
-    if any(s in chem.feed for s in reaction.reactants):
-        out.append("feed")
     for s in reaction.reactants:
-        if s not in chem.feed:
-            r = reaction_making(chem, s)
-            if r is not None and r not in out:
-                out.append(r)
+        src = s if s in chem.raws else reaction_making(chem, s)
+        if src is not None and src not in out:
+            out.append(src)
     return out
 
 
@@ -177,9 +182,25 @@ def _steady_out(reactor: Reactor, inlet: Stream) -> Stream:
     return out
 
 
-def _kept(col: Separator, keep_top: bool, k: str) -> float:
-    f = col.top.get(k, 0.5)
+def _kept(top: dict, keep_top: bool, k: str) -> float:
+    f = top.get(k, 0.5)
     return f if keep_top else 1 - f
+
+
+REFLUXES = (REFLUX_DEFAULT, REFLUX_MAX)  # reflux settings the solver tries on a distillation column
+MAX_PER_COLUMN = 2  # columns considered per cut, per reaction
+
+
+def column_settings(col: Separator) -> list[tuple]:
+    """(config, top shares) for every way `col` can be run: each cut at each of REFLUXES for a
+    distillation column, as it is for a fixed one or a decanter."""
+    if not col.distills:
+        return [(None, col.top)]
+    return [((cut, r), col.split_for(cut, r)) for cut in range(col.props.cuts) for r in REFLUXES]
+
+
+def capacity_of(col: Separator, config) -> float:
+    return col.capacity_at(config[1]) if config else col.rated_gpm
 
 
 def _trains_for(reaction, reactors, srcs, src_comp, src_cost, src_used, columns, chem, upstream) -> list[Train]:
@@ -189,6 +210,7 @@ def _trains_for(reaction, reactors, srcs, src_comp, src_cost, src_used, columns,
     out = []
     taken = frozenset().union(*src_used) if src_used else frozenset()
     free = [c for c in columns if c not in taken and product in c.top]
+    settings = {c: column_settings(c) for c in free}
     memo: dict = {}
 
     def outflow(reactor, share):
@@ -196,11 +218,10 @@ def _trains_for(reaction, reactors, srcs, src_comp, src_cost, src_used, columns,
         if key in memo:
             return memo[key]
         parts = [share, 1 - share] if len(srcs) == 2 else [1.0]
-        inlet = Stream()
-        cost_in = 0.0
+        inlet, cost_in = Stream(), Stream()
         for w, comp, cost in zip(parts, src_comp, src_cost):
             inlet.add(comp.scaled(w))
-            cost_in += w * cost
+            cost_in.add(cost.scaled(w))
         memo[key] = _steady_out(reactor, inlet), cost_in  # the stirred tank's steady outflow, not react()
         return memo[key]
 
@@ -224,21 +245,38 @@ def _trains_for(reaction, reactors, srcs, src_comp, src_cost, src_used, columns,
                 if k != product:
                     worst[k] = max(worst.get(k, 0.0), v / vol)
         dirt = [k for k, f in worst.items() if f > TRACE]
-        scored = []
+        # Each column at each cut (its best reflux there); then, per cut, the best few columns
+        # (ties to the one with fewer stages, so an easy cut doesn't use up a big column), so
+        # designs can combine different cuts: one removing the lights, one the heavies.
+        by_cut: dict = {}
         for col in free:
-            up = col.top[product] >= 0.5
-            ks = _kept(col, up, product)
-            gain = sum(worst[k] * (1 - _kept(col, up, k) / max(ks, 1e-9)) for k in dirt)
-            if gain > 0:
-                scored.append((gain, col, up))
-        scored.sort(key=lambda t: -t[0])
-        scored = scored[:MAX_RELEVANT]
+            best_here: dict = {}
+            for config, top in settings[col]:
+                up = top[product] >= 0.5
+                ks = _kept(top, up, product)
+                gain = sum(worst[k] * (1 - _kept(top, up, k) / max(ks, 1e-9)) for k in dirt) * ks  # keeping the product counts too
+                if gain <= 1e-9:
+                    continue
+                cut = config[0] if config else ("fixed", id(col))
+                entry = (round(gain, 4), -getattr(col, "stages", 0), col, up, config, top)  # coarse: a hair's change in feed must not flip the choice
+                if cut not in best_here or entry[:2] > best_here[cut][:2]:
+                    best_here[cut] = entry
+            for cut, entry in best_here.items():
+                by_cut.setdefault(cut, []).append(entry)
+        scored = []
+        for entries in by_cut.values():
+            entries.sort(key=lambda e: (-e[0], -e[1]))
+            scored += entries[:MAX_PER_COLUMN]
+        scored.sort(key=lambda e: (-e[0], -e[1]))
+        scored = [(g, col, up, cfg, top) for g, _st, col, up, cfg, top in scored[:MAX_RELEVANT]]
         species = set(chem.all_species)
-        combos = []  # (columns, keep_top, per-species keep factors)
+        combos = []  # (columns, keep_top, configs, per-species keep factors)
         for n in range(0, min(MAX_TRAIN, len(scored)) + 1):
             for combo in combinations(scored, n):
-                factors = {k: math.prod(_kept(col, up, k) for _g, col, up in combo) for k in species}
-                combos.append((tuple(c for _g, c, _u in combo), tuple(u for _g, _c, u in combo), factors))
+                if len({id(c[1]) for c in combo}) < n:
+                    continue  # one column can only be in one place
+                factors = {k: math.prod(_kept(top, up, k) for _g, _col, up, _cfg, top in combo) for k in species}
+                combos.append((tuple(c[1] for c in combo), tuple(c[2] for c in combo), tuple(c[3] for c in combo), factors))
         for share in shares:
             mixed, cost_in = outs[share]
             if mixed.total() <= 0 or mixed.get(product, 0.0) <= 1e-9:
@@ -247,13 +285,13 @@ def _trains_for(reaction, reactors, srcs, src_comp, src_cost, src_used, columns,
             off = [outs[round(sh, 6)][0] for sh in (share - SHARE_SLOP, share + SHARE_SLOP) if round(sh, 6) in outs] if len(srcs) == 2 else []
             if len(srcs) == 2 and (share - SHARE_SLOP <= 0 or share + SHARE_SLOP >= 1):
                 off.append(outflow(reactor, min(0.999, max(0.001, share + (SHARE_SLOP if share + SHARE_SLOP >= 1 else -SHARE_SLOP))))[0])
-            for cols, ups, factors in combos:
+            for cols, ups, cfgs, factors in combos:
                 purity, total = purity_after(mixed, factors)
                 if total <= 1e-12:
                     continue
                 robust = min([purity] + [purity_after(m, factors)[0] for m in off])
                 comp = Stream({k: v * factors.get(k, 1.0) / total for k, v in mixed.items()})
-                out.append(Train(reaction, reactor, list(srcs), share, cols, ups, comp, robust, total, cost_in / total, taken | set(cols), upstream))
+                out.append(Train(reaction, reactor, list(srcs), share, cols, ups, cfgs, comp, robust, total, cost_in.scaled(1 / total), taken | set(cols), upstream))
     return out
 
 
@@ -281,8 +319,7 @@ def solve(owned, chem, contract, feed_budget: float = FEED_BUDGET, first: bool =
     Best = fewest unmet orders, then closest to spec, then least feed. With `first`, stop at the
     first design that reaches every purity (enough to answer "can this be done?")."""
     orders = list(contract.orders)
-    feed_comp = _normal(Stream(contract.feed))
-    feed_total = Stream(contract.feed).total()
+    feed_comp = {s: _normal(Stream(st)) for s, st in contract.feeds.items()}
     needed = needed_reactions(chem, [o.species for o in orders])
     owned = sorted(owned, key=lambda eq: eq.name)  # the same units in any order give the same plan
     reactors = {
@@ -292,15 +329,15 @@ def solve(owned, chem, contract, feed_budget: float = FEED_BUDGET, first: bool =
     }
     columns = [eq for eq in owned if isinstance(eq, Separator)]
     ordered = {o.species: o for o in orders}
-    available = feed_total * feed_budget
+    available = Stream({s: Stream(st).total() * feed_budget for s, st in contract.feeds.items()})
     best: list = [None, None]  # (key, plan)
     seen: dict = {}  # (reaction, upstream trains, columns in use) -> candidates
 
     def candidates(r, chosen: dict) -> list[Train]:
         srcs = sources_of(chem, r)
-        if not reactors[r] or any(s != "feed" and s not in chosen for s in srcs):
+        if not reactors[r] or any(s not in feed_comp if isinstance(s, str) else s not in chosen for s in srcs):
             return []
-        key = (r, tuple(id(chosen[s]) for s in srcs if s != "feed"), frozenset(c for t in chosen.values() for c in t.columns))
+        key = (r, tuple(id(chosen[s]) for s in srcs if not isinstance(s, str)), frozenset(c for t in chosen.values() for c in t.columns))
         if key not in seen:
             seen[key] = _candidates(r, srcs, chosen)
         return seen[key]
@@ -308,9 +345,9 @@ def solve(owned, chem, contract, feed_budget: float = FEED_BUDGET, first: bool =
     def _candidates(r, srcs, chosen: dict) -> list[Train]:
         src_comp, src_cost, src_used, upstream = [], [], [], {}
         for s in srcs:
-            if s == "feed":
-                src_comp.append(feed_comp)
-                src_cost.append(1.0)
+            if isinstance(s, str):
+                src_comp.append(feed_comp[s])
+                src_cost.append(Stream({s: 1.0}))
             else:
                 t = chosen[s]
                 src_comp.append(t.comp)
@@ -347,7 +384,7 @@ def solve(owned, chem, contract, feed_budget: float = FEED_BUDGET, first: bool =
         if i == len(needed):
             plan = _plan(dict(chosen), orders, available)
             key = (-len(plan.purity_unmet), -len(plan.unmet),
-                   sum(min(0.0, p - o.purity - PURITY_MARGIN) for o, p in zip(orders, plan.purities)), -plan.feed_needed)
+                   sum(min(0.0, p - o.purity - PURITY_MARGIN) for o, p in zip(orders, plan.purities)), -plan.feed_needed.total())
             if best[0] is None or key > best[0]:
                 best[0], best[1] = key, plan
             return first and not plan.purity_unmet
@@ -366,17 +403,49 @@ def solve(owned, chem, contract, feed_budget: float = FEED_BUDGET, first: bool =
     return best[1] if best[1] is not None else _plan({}, orders, available)
 
 
-def _plan(trains, orders, feed_available) -> Plan:
+def _plan(trains, orders, feed_available: Stream) -> Plan:
     by_product = {t.product: t for t in trains.values()}
-    purities, need = [], 0.0
+    purities, need, missing = [], Stream(), False
     for o in orders:
         t = by_product.get(o.species)
         p = t.purity if t else 0.0
         purities.append(p)
-        need += o.quantity_gal / p * t.cost if t and p > 0 else math.inf
+        if t and p > 0:
+            need.add(t.cost.scaled(o.quantity_gal / p))
+        else:
+            missing = True
     # each reactor ends the contract full: that liquid (in feed gallons) never reaches an outlet
-    need += sum(t.reactor.volume_gal * t.cost * t.gain for t in trains.values())
+    for t in trains.values():
+        need.add(t.cost.scaled(t.reactor.volume_gal * t.gain))
+    if missing:
+        need = Stream({s: math.inf for s in feed_available})
     return Plan(trains, orders, purities, need, feed_available)
+
+
+MIN_PURITY = 0.40  # an order is never capped below this
+
+
+def cap_purities(contract, owned, chem, rounds: int = 5) -> list:
+    """Lower any order's purity that `owned` can't reach in the solver's best design to what it
+    can (minus PURITY_MARGIN, rounded down to a whole percent). Separation is now limited by
+    physics (close boilers, few stages), so a dealt contract must ask only for what the run can
+    possibly make; `owned` should include the store's backstop kit, so the cap is what the
+    player could reach by buying the NEEDED offers. Returns the orders that were lowered."""
+    lowered = []
+    for _ in range(rounds):
+        plan = solve(owned, chem, contract)
+        changed = False
+        for o, p in zip(contract.orders, plan.purities):
+            if p < o.purity + PURITY_MARGIN:
+                reach = max(MIN_PURITY, math.floor((p - PURITY_MARGIN - 0.005) * 100) / 100)
+                if reach < o.purity - 1e-9:
+                    o.purity = reach
+                    changed = True
+                    if o not in lowered:
+                        lowered.append(o)
+        if not changed:
+            break
+    return lowered
 
 
 def first_unmet(owned, chem, contract):
@@ -397,21 +466,25 @@ class Result:
     offspec_gal: float
     spilled_gal: float
     note: str = ""
-    feed_needed: float = math.inf  # by the built plant's steady state (see feed_required)
+    feed_needed: Stream | None = None  # by the built plant's steady state (see feed_required)
 
 
 @dataclass(eq=False)
 class Built:
     net: Network
-    feed: Feed
-    pump: Pump
+    feeds: dict  # raw species -> its FEED inlet
+    pumps: dict  # raw species -> the pump drawing on it (only the feeds the plan uses)
     outlets: list[Outlet]
     splitters: list[Splitter] = field(default_factory=list)
 
+    def drawn(self) -> Stream:
+        """Gallons drawn so far from each raw feed."""
+        return Stream({s: f.drawn_gal for s, f in self.feeds.items()})
 
-def _flows(plan: Plan, contract) -> tuple[dict, dict]:
-    """Steady flows (per gallon of feed) into each reactor and to each outlet, using all the
-    feed: every order gets the same headroom."""
+
+def _flows(plan: Plan) -> tuple[dict, dict, Stream]:
+    """Steady flows per gallon of raw feed (all inlets together): into each reactor, to each
+    outlet, and drawn from each raw feed. Every order gets the same headroom."""
     trains = plan.trains
     order_of = list(trains)  # upstream first
     demand_out = {}
@@ -426,9 +499,14 @@ def _flows(plan: Plan, contract) -> tuple[dict, dict]:
             if r in tc.sources and c in t_in:
                 d += t_in[c] * _share_of(tc, r)
         t_in[r] = d / t.gain
-    feed = sum(t_in[r] * _share_of(trains[r], "feed") for r in order_of)
-    scale = 1.0 / feed if feed > 0 else 0.0
-    return {r: v * scale for r, v in t_in.items()}, {s: v * scale for s, v in demand_out.items()}
+    draw = Stream()
+    for r in order_of:
+        for s in trains[r].sources:
+            if isinstance(s, str):
+                draw[s] = draw.get(s, 0.0) + t_in[r] * _share_of(trains[r], s)
+    total = draw.total()
+    scale = 1.0 / total if total > 0 else 0.0
+    return {r: v * scale for r, v in t_in.items()}, {s: v * scale for s, v in demand_out.items()}, draw.scaled(scale)
 
 
 def _share_of(train: Train, source) -> float:
@@ -440,15 +518,18 @@ def _share_of(train: Train, source) -> float:
 
 
 def build(plan: Plan, chem, contract, gpm: float | None = None) -> Built:
-    """The plan as a real Network, with fresh copies of the chosen units (owned ones untouched)."""
+    """The plan as a real Network, with fresh copies of the chosen units (owned ones untouched).
+    `gpm` is the total rate drawn from the raw feeds."""
     net = Network()
-    feed = Feed("FEED")
-    feed.stock = Stream(contract.feed)
+    feeds = {}
+    for s, stock in contract.feeds.items():
+        feeds[s] = Feed(f"FEED {s}")
+        feeds[s].restock(Stream(stock))
     waste = Outlet("WASTE", n_in=2)
     outlets = [Outlet(f"PRODUCT {i + 1}", spec=o.spec) for i, o in enumerate(plan.orders)]
-    for eq in [feed, waste, *outlets]:
+    for eq in [*feeds.values(), waste, *outlets]:
         net.add(eq)
-    t_in, out_flow = _flows(plan, contract)
+    t_in, out_flow, draw = _flows(plan)
 
     copies = {}
 
@@ -460,14 +541,24 @@ def build(plan: Plan, chem, contract, gpm: float | None = None) -> Built:
             net.add(fresh)
         return copies[eq]
 
-    rated = [t.reactor.rated_gpm for t in plan.trains.values()] + [c.rated_gpm for t in plan.trains.values() for c in t.columns]
+    rated = [t.reactor.rated_gpm for t in plan.trains.values()] + [
+        capacity_of(c, cfg) for t in plan.trains.values() for c, cfg in zip(t.columns, t.configs)
+    ]
     if gpm is None:
-        # every unit's load is at most the feed rate (no recycles), so stay under the smallest rating
-        gpm = max(PUMP_MIN, min([PUMP_MAX] + [0.9 * r for r in rated]))
-    pump = Pump("P0", min_gpm=PUMP_MIN, max_gpm=PUMP_MAX, setpoint_gpm=gpm)
-    net.add(pump)
-    net.connect(Port(feed, "out"), Port(pump, "in"))
-    built = Built(net, feed, pump, outlets)
+        # every unit's load is at most the total feed rate (no recycles), so stay under the
+        # smallest rating; no feed pump over its maximum
+        gpm = max(PUMP_MIN, min([PUMP_MAX / max(draw.values(), default=1.0)] + [0.9 * r for r in rated]))
+    pumps, want = {}, {}
+    for s, share in draw.items():
+        if share <= 1e-12:
+            continue
+        want[s] = gpm * share
+        # a feed needing less than the pump's minimum: the pump runs at its minimum and the
+        # surplus is split off to WASTE
+        pumps[s] = Pump(f"P-{s}", min_gpm=PUMP_MIN, max_gpm=PUMP_MAX, setpoint_gpm=max(PUMP_MIN, want[s]))
+        net.add(pumps[s])
+        net.connect(Port(feeds[s], "out"), Port(pumps[s], "in"))
+    built = Built(net, feeds, pumps, outlets)
 
     waste_in: list[Port] = []  # out ports to be collected into WASTE
     inlet_ports: dict = {}  # (reaction, source) -> in port
@@ -483,24 +574,34 @@ def build(plan: Plan, chem, contract, gpm: float | None = None) -> Built:
         else:
             inlet_ports[(r, t.sources[0])] = Port(reactor, "in")
         port = Port(reactor, "out")
-        for col, up in zip(t.columns, t.keep_top):
+        for col, up, cfg in zip(t.columns, t.keep_top, t.configs):
             c = copy(col)
+            if cfg is not None:
+                c.cut, c.reflux = cfg
+                c.retune()
             net.connect(port, Port(c, "in"))
             port = Port(c, "out", 0 if up else 1)
             waste_in.append(Port(c, "out", 1 if up else 0))
         product_port[r] = port
 
-    def route(src: Port, dests: list[tuple[Port, float]]):
+    def send(src: Port, dest: Port | None):
+        if dest is None:
+            waste_in.append(src)
+        else:
+            net.connect(src, dest)
+
+    def route(src: Port, dests: list[tuple[Port | None, float]]):
+        """Split `src` among `dests` in proportion to their flows (a None port is WASTE)."""
         dests = [d for d in dests if d[1] > 1e-12]
         if not dests:
             waste_in.append(src)
             return
         if len(dests) == 1:
-            net.connect(src, dests[0][0])
+            send(src, dests[0][0])
             return
         total = sum(f for _p, f in dests)
         small, rest = fine_split(src, dests[0][1] / total)
-        net.connect(small, dests[0][0])
+        send(small, dests[0][0])
         route(rest, dests[1:])
 
     def fine_split(src: Port, f: float) -> tuple[Port, Port]:
@@ -526,8 +627,13 @@ def build(plan: Plan, chem, contract, gpm: float | None = None) -> Built:
         fine, other = Port(sb, "out", 0), Port(mx, "out")
         return (other, fine) if flip else (fine, other)
 
-    # feed to every reactor that draws on it
-    route(Port(pump, "out"), [(inlet_ports[(r, "feed")], t_in[r] * _share_of(t, "feed")) for r, t in plan.trains.items() if "feed" in t.sources])
+    # each raw feed to every reactor that draws on it
+    for s, pump in pumps.items():
+        dests = [(inlet_ports[(r, s)], t_in[r] * _share_of(t, s)) for r, t in plan.trains.items() if s in t.sources]
+        surplus = pump.setpoint_gpm - want[s]
+        if surplus > 1e-9:
+            dests.append((None, draw[s] * surplus / want[s]))
+        route(Port(pump, "out"), dests)
     # each purified stream to its outlet and its consumers
     for r, t in plan.trains.items():
         dests = []
@@ -560,8 +666,9 @@ def _steady(built: Built) -> tuple[list[Stream], dict]:
     reactors = [eq for eq in built.net.equipment if isinstance(eq, Reactor)]
     for eq in reactors:  # each reactor passes its settled outflow straight through
         eq.run = lambda inflow, gpm, dt, eq=eq: eq.steady_out(inflow, gpm)
-    stock = built.feed.stock
-    built.feed.stock = Stream({k: v * 1e6 for k, v in _normal(stock).items()})
+    stocks = {s: f.stock for s, f in built.feeds.items()}
+    for f in built.feeds.values():
+        f.stock = Stream({k: v * 1e6 for k, v in _normal(f.stock).items()})
     built.net.step(60.0)
     flows = [o.inflow.copy() for o in built.outlets]
     loads = {eq: eq.load_gpm for eq in built.net.equipment if isinstance(eq, Reactor)}
@@ -570,7 +677,8 @@ def _steady(built: Built) -> tuple[list[Stream], dict]:
         eq.reset()
     for o in built.outlets:
         o.reset()
-    built.feed.stock = stock
+    for s, f in built.feeds.items():
+        f.stock = stocks[s]
     built.net.clear_spills()
     return flows, loads
 
@@ -601,32 +709,37 @@ def _delays(net: Network, loads: dict) -> dict:
     return {eq: delay(eq) for eq in net.equipment}
 
 
-def _assess(built: Built, plan: Plan, contract) -> tuple[float, float]:
-    """(purity margin, feed required) at steady state.
+def _total(feed: Stream | None) -> float:
+    return feed.total() if feed is not None else math.inf
+
+
+def _assess(built: Built, plan: Plan, contract) -> tuple[float, Stream | None]:
+    """(purity margin, feed required per raw feed) at steady state.
 
     The purity margin is the worst order's purity minus its spec. The feed required is how many
-    gallons the pump must draw for every order to be delivered: each outlet first waits for the
+    gallons each pump must draw for every order to be delivered: each outlet first waits for the
     reactors upstream of it to fill and settle, then fills its order at its steady rate."""
     flows, loads = _steady(built)
     delays = _delays(built.net, loads)
-    gpm = built.pump.setpoint_gpm
     margin, minutes = math.inf, 0.0
     for o, s, out in zip(plan.orders, flows, built.outlets):
         rate = s.get(o.species, 0.0)  # the steady step is one minute long
         if s.total() <= 0 or rate <= 1e-9:
-            return -1.0, math.inf
+            return -1.0, None
         margin = min(margin, s.fraction(o.species) - o.purity)
         minutes = max(minutes, delays[out] + o.quantity_gal / rate)
-    return margin, gpm * minutes / START_UP_ALLOWANCE
+    if minutes == math.inf:
+        return margin, None
+    return margin, Stream({s: p.setpoint_gpm * minutes / START_UP_ALLOWANCE for s, p in built.pumps.items()})
 
 
-def tune(built: Built, plan: Plan, contract, rounds: int = 4) -> tuple[float, float]:
+def tune(built: Built, plan: Plan, contract, rounds: int = 4) -> tuple[float, Stream | None]:
     """Set the splitters, one at a time, to whichever of their steps is best: first every order
     on spec (by PURITY_MARGIN), then the least feed needed. Repeats while it improves. Returns
-    (purity margin, feed required)."""
+    (purity margin, feed required per raw feed)."""
 
     def key(a):
-        return (min(a[0], PURITY_MARGIN), -a[1])
+        return (min(a[0], PURITY_MARGIN), -_total(a[1]))
 
     best = _assess(built, plan, contract)
     settings = [round(i * SPLIT_STEP, 4) for i in range(int(round(1 / SPLIT_STEP)) + 1)]
@@ -641,7 +754,7 @@ def tune(built: Built, plan: Plan, contract, rounds: int = 4) -> tuple[float, fl
                     continue
                 sp.ratio = ratio
                 a = _assess(built, plan, contract)
-                if key(a) > key(best) and (a[1] < best[1] * 0.999 or a[0] > best[0] + 1e-6):
+                if key(a) > key(best) and (_total(a[1]) < _total(best[1]) * 0.999 or a[0] > best[0] + 1e-6):
                     best, keep, improved = a, ratio, True
             sp.ratio = keep
         if not improved:
@@ -650,19 +763,19 @@ def tune(built: Built, plan: Plan, contract, rounds: int = 4) -> tuple[float, fl
 
 
 def prepare(owned, chem, contract, plan: Plan | None = None):
-    """Solve, build and tune. Returns (plan, built plant or None, feed required in gallons;
-    inf when no design reaches every purity)."""
+    """Solve, build and tune. Returns (plan, built plant or None, feed required per raw feed;
+    None when no design reaches every purity)."""
     plan = plan or solve(owned, chem, contract)
     if plan.purity_unmet:
-        return plan, None, math.inf
+        return plan, None, None
     built = build(plan, chem, contract)
     margin, feed = tune(built, plan, contract)
-    return plan, built, (feed if margin >= 0 else math.inf)
+    return plan, built, (feed if margin >= 0 else None)
 
 
-def feed_required(owned, chem, contract) -> float:
-    """Steady-state estimate of the gallons of feed the solver's built plant needs to deliver
-    every order (inf if it can't reach every purity)."""
+def feed_required(owned, chem, contract) -> Stream | None:
+    """Steady-state estimate of the gallons of each raw feed the solver's built plant needs to
+    deliver every order (None if it can't reach every purity)."""
     return prepare(owned, chem, contract)[2]
 
 
@@ -672,27 +785,35 @@ SETTLED_TOLERANCE = 0.10  # settled: no order's rate rose more than this between
 SETTLED_DIP = 0.005  # ... and none fell more than this
 
 
-def measure_feed(owned, chem, contract, cap_gal: float, dt: float = MEASURE_DT, cancel=None) -> float:
-    """Gallons of feed the solver's built plant actually draws before every order is met, run in
-    the real Network with up to `cap_gal` of feed (contract composition). inf if it can't.
-    Once delivery has settled, the rest is extrapolated instead of simulated. `cancel` (a
-    threading.Event) stops early, returning inf."""
+def feed_caps(contract, total: float) -> dict:
+    """`total` gallons shared among the raw feeds in the contract's proportions."""
+    whole = contract.feed_total or 1.0
+    return {s: total * Stream(st).total() / whole for s, st in contract.feeds.items()}
+
+
+def measure_feed(owned, chem, contract, caps, dt: float = MEASURE_DT, cancel=None) -> Stream | None:
+    """Gallons of each raw feed the solver's built plant actually draws before every order is
+    met, run in the real Network with up to `caps[species]` of each (contract composition; a
+    number is shared out by feed_caps). None if it can't. Once delivery has settled, the rest is
+    extrapolated instead of simulated. `cancel` (a threading.Event) stops early, returning None."""
+    if not isinstance(caps, dict):
+        caps = feed_caps(contract, caps)
     plan, built, estimate = prepare(owned, chem, contract)
-    if built is None or estimate == math.inf:
-        return math.inf
-    stock = _normal(Stream(contract.feed))
-    built.feed.stock = stock.scaled(cap_gal)
-    gpm = built.pump.setpoint_gpm
-    per_step = gpm * dt / 60
+    if built is None or estimate is None:
+        return None
+    for s, f in built.feeds.items():
+        f.restock(_normal(Stream(contract.feeds[s])).scaled(caps.get(s, 0.0)))
+    per_step = Stream({s: p.setpoint_gpm * dt / 60 for s, p in built.pumps.items()})
     window = max(10, int(SETTLED_MINUTES * 60 / dt))
     history: list[list[float]] = []  # accepted gallons per order, step by step
-    for i in range(int(cap_gal / per_step) + 2):
+    limit = max((caps.get(s, 0.0) / v for s, v in per_step.items()), default=0.0)
+    for i in range(int(limit) + 2):
         if cancel is not None and i % 50 == 0 and cancel.is_set():
-            return math.inf
+            return None
         built.net.step(dt)
         got = [o.delivered(out) for o, out in zip(plan.orders, built.outlets)]
         if all(g >= o.quantity_gal - 1e-6 for g, o in zip(got, plan.orders)):
-            return cap_gal - built.feed.stock.total()
+            return built.drawn()
         history.append(got)
         if len(history) > 2 * window:
             # Settled? Each order's delivery rate over the last window is close to the one before
@@ -707,17 +828,19 @@ def measure_feed(owned, chem, contract, cap_gal: float, dt: float = MEASURE_DT, 
             # a falling one is not.
             if flowing and all(p * (1 - SETTLED_DIP) <= r <= p * (1 + SETTLED_TOLERANCE) for r, p in zip(rates, before)):
                 steps = max((o.quantity_gal - g) / r for r, g, o in zip(rates, now, plan.orders) if g < o.quantity_gal)
-                need = cap_gal - built.feed.stock.total() + steps * per_step
-                return need if need <= cap_gal else math.inf
+                need = built.drawn()
+                need.add(per_step.scaled(steps))
+                return need if all(v <= caps.get(s, 0.0) for s, v in need.items()) else None
             history.pop(0)
-    return math.inf
+    return None
 
 
 def run(built: Built, contract, dt: float = VERIFY_DT, orders=None) -> None:
     """Run the contract's whole feed through the plant, then let it drain. With `orders`, stop
     as soon as every one of them is met (as the game does)."""
     net = built.net
-    steps = int(Stream(contract.feed).total() / built.pump.setpoint_gpm * 60 / dt) + 2
+    minutes = max((built.feeds[s].stock.total() / p.setpoint_gpm for s, p in built.pumps.items()), default=0.0)
+    steps = int(minutes * 60 / dt) + 2
     for i in range(steps):
         net.step(dt)
         if orders and i % 10 == 0 and all(o.met(out) for o, out in zip(orders, built.outlets)):
@@ -726,6 +849,10 @@ def run(built: Built, contract, dt: float = VERIFY_DT, orders=None) -> None:
         net.step(dt)
         if net.moved_gal <= 1e-9 and all(o.inflow.total() <= 1e-9 for o in built.outlets):
             break
+
+
+def _gallons(feed) -> str:
+    return ", ".join(f"{s} {v:,.0f}" for s, v in feed.items())
 
 
 def verify(owned, chem, contract, dt: float = VERIFY_DT, plan: Plan | None = None) -> Result:
@@ -742,7 +869,8 @@ def verify(owned, chem, contract, dt: float = VERIFY_DT, plan: Plan | None = Non
         note = "built plant fell short: " + ", ".join(
             f"{o.species} {d:,.0f}/{o.quantity_gal:,.0f} gal" for o, d in zip(plan.orders, delivered) if d < o.quantity_gal - 1e-6
         )
-        note += f" (feed {Stream(contract.feed).total():,.0f}, solver said it needs {need:,.0f})"
+        supplied = Stream({s: Stream(st).total() for s, st in contract.feeds.items()})
+        note += f" (feed {_gallons(supplied)}, solver said it needs {_gallons(need) if need else 'more'})"
     return Result(
         ok, plan, delivered, [out.accepted_purity for out in built.outlets],
         sum(out.rejected_gal for out in built.outlets), built.net.spilled_gal, note, need,

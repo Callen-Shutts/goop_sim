@@ -31,13 +31,11 @@ import goop_sim.content.upgrades as upgrades_mod  # noqa: E402
 import goop_sim.run.contract as contract_mod  # noqa: E402
 import goop_sim.run.state as state_mod  # noqa: E402
 from goop_sim.content import solver  # noqa: E402
-from goop_sim.content.equipment import level_grant  # noqa: E402
 from goop_sim.content.parts import PART  # noqa: E402
-from goop_sim.content.store import stock_store  # noqa: E402
 from goop_sim.content.upgrades import Upgrade  # noqa: E402
-from goop_sim.run.contract import make_contract, settle  # noqa: E402
+from goop_sim.run.contract import settle  # noqa: E402
 from goop_sim.run.state import RunState  # noqa: E402
-from goop_sim.sim.equipment import Mixer, Pump, Reactor, Separator, Splitter, Tank  # noqa: E402
+from goop_sim.sim.equipment import REFLUX_DEFAULT, Mixer, Pump, Reactor, Separator, Splitter, Tank  # noqa: E402
 
 TUNABLE = {
     "BASE_PAY": contract_mod,
@@ -110,10 +108,18 @@ def _future(run):
     return run.owned + run.grant
 
 
-def meets(owned, chem, contract) -> tuple[bool, list[float]]:
-    """Can `owned` reach every order's purity (level solver), and the purities its design gets."""
+def meets(owned, chem, contract) -> tuple[bool, list[float], float]:
+    """Can `owned` reach every order's purity (level solver), the purities its design gets, and
+    a rough steam duty: every distillation column in the design processes about what its
+    reactor makes for the contract."""
     plan = solver.solve(owned, chem, contract)
-    return not plan.purity_unmet, plan.purities
+    steam = 0.0
+    for t in plan.trains.values():
+        made = sum(o.quantity_gal / max(p, 1e-6) for o, p in zip(contract.orders, plan.purities) if o.species == t.product)
+        made = max(made, 500.0)  # intermediates feed later reactions
+        flow = 1.5 * made  # the reactor's outflow carries more than the product it yields
+        steam += sum((cfg[1] + 1) / (REFLUX_DEFAULT + 1) * flow for cfg in t.configs if cfg)
+    return not plan.purity_unmet, plan.purities, steam
 
 
 def _can_meet_next(run) -> bool:
@@ -151,8 +157,8 @@ def _sell_spares(run, need: int) -> None:
     for eq in spares:
         if run.money >= need:
             return
-        if isinstance(eq, Reactor):
-            continue  # keep reactors: they're needed for their reaction
+        if isinstance(eq, (Reactor, Separator)):
+            continue  # keep reactors (needed for their reaction) and columns/decanters (separation is the hard part)
         run.sell(eq)
 
 
@@ -286,7 +292,7 @@ def simulate(seed: int, policy: str, horizon: int) -> RunResult:
     outlets_before = 1
     for level in range(1, horizon + 1):
         orders = run.contract.orders
-        ok, estimate = meets(run.owned, run.chem, run.contract)
+        ok, estimate, steam = meets(run.owned, run.chem, run.contract)
         if not ok:
             result.failure = "can't meet spec (no fix bought)"
             return result
@@ -302,7 +308,7 @@ def simulate(seed: int, policy: str, horizon: int) -> RunResult:
         gallons = sum(o.quantity_gal for o in orders)
         offspec = gallons * rng.uniform(*skill.offspec)
         spill = gallons * rng.uniform(*skill.spill)
-        pay = settle(run.contract, purities, offspec, spill)
+        pay = settle(run.contract, purities, offspec, spill, steam * rng.uniform(1.0, 1.6))
         run.money += pay.total
         run.earned += pay.total
         result.payouts.append(pay.total)
@@ -313,9 +319,7 @@ def simulate(seed: int, policy: str, horizon: int) -> RunResult:
         # Store (same steps as RunState.complete_contract).
         run.last_payout = pay
         run.reroll_cost = state_mod.REROLL_COST
-        run.next_contract = make_contract(level + 1, run.chem, run.rng, min_orders=len(run.products))
-        run.grant = level_grant(run.rng, run.chem, run.namer, level + 1)
-        run.offers = stock_store(run.rng, run.chem, run.namer, level + 1, run.next_contract, run.owned + run.grant)
+        run.deal_next()
         result.could_buy_all.append(sum(o.price for o in run.offers) <= run.money)
         need_total = sum(o.price for o in run.offers if o.needed)
         result.needed.append(need_total > 0)

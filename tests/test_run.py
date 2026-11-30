@@ -20,19 +20,22 @@ def test_chemistry_is_seeded():
     for seed in SEEDS:
         a, b = generate_chemistry(random.Random(seed)), generate_chemistry(random.Random(seed))
         assert [r.label for r in a.chain] == [r.label for r in b.chain]
-        assert a.feed == b.feed and a.waste == b.waste
+        assert a.raws == b.raws and a.waste == b.waste
 
 
 def test_each_step_builds_on_what_the_plant_already_makes():
     for seed in SEEDS:
         chem = generate_chemistry(random.Random(seed))
-        assert sum(chem.feed.values()) == pytest.approx(1.0)
-        # Nothing in the feed is inert: an unreacted feed species would ride into the first
+        # Nothing supplied is inert: an unreacted raw material would ride into the first
         # product, and the starting column could send it out with the product (unbeatable).
-        assert set(chem.feed) <= set(chem.chain[0].reactants)
-        known = list(chem.feed)
+        assert set(chem.raws_at(1)) == set(chem.chain[0].reactants)
+        known = list(chem.raws_at(1))
         made = []
         for level, reaction in enumerate(chem.chain, start=1):
+            new = [s for s in chem.raws_at(level) if s not in known]
+            if new:  # a raw material arriving with this contract is used by its reaction
+                assert set(new) <= set(reaction.reactants) and level > 1
+                known += new
             assert set(reaction.reactants) <= set(known)
             if level > 1:
                 assert set(reaction.reactants) & set(made)  # uses something the plant already makes
@@ -49,21 +52,26 @@ def test_letters_are_fixed_and_stoichiometry_varies():
     chems = [generate_chemistry(random.Random(s)) for s in SEEDS]
     for chem in chems:
         assert chem.waste == "W"
-        assert "".join(chem.species) == "ABCDEFGH"[: len(chem.species)]  # A (B) feed, then C, D, ... in unlock order
+        letters = [s for s in chem.species if s != "X"]
+        assert "".join(letters) == "ABCDEFGH"[: len(letters)]  # A (B) raw, then C, D, ... in unlock order; maybe X
     chains = {tuple(r.label for r in chem.chain) for chem in chems}
     assert len(chains) > 50  # nearly every run is different
     coefficients = {c for chem in chems for r in chem.chain for c in r.reactants.values()}
     assert coefficients == {1, 2, 3}
-    assert any(len(c.feed) == 2 for c in chems) and any(len(c.feed) == 1 for c in chems)
+    assert any(len(c.raws_at(1)) == 2 for c in chems) and any(len(c.raws_at(1)) == 1 for c in chems)
+    late = [c for c in chems if "X" in c.raws]
+    assert 0.3 < len(late) / len(chems) < 0.7
+    assert all(1 < c.raws["X"] <= len(c.chain) for c in late)
 
 
 def test_feed_per_gal_follows_stoichiometry():
     chem = generate_chemistry(random.Random(0))
-    chem.feed = {"A": 1.0}
+    chem.raws = {"A": 1}
     chem.chain = [parse("2A>B"), parse("A+B>C")]
     assert chem.feed_per_gal("A") == 1
     assert chem.feed_per_gal("B") == 2
     assert chem.feed_per_gal("C") == 3
+    assert chem.breakdown("C", leaves=("B",)) == {"A": 1, "B": 1}
 
 
 # -- dealing and pricing ----------------------------------------------------------
@@ -88,8 +96,9 @@ def test_starting_hand_is_lean_and_can_meet_contract_1():
     extra = 0
     for seed in SEEDS:
         run = RunState(seed=seed)
-        assert len(run.inventory) in (6, 7)  # 7 when the dealt column wasn't enough (a free fix)
-        extra += len(run.inventory) == 7
+        base = 6 if len(run.chem.raws_at(1)) == 1 else 8  # two raw materials: a third pump and a mixer
+        assert len(run.inventory) in (base, base + 1)  # one more when the dealt column wasn't enough (a free fix)
+        extra += len(run.inventory) == base + 1
         assert solver.first_unmet(run.owned, run.chem, run.contract) is None
     assert extra <= len(SEEDS) // 10  # the dealt hand nearly always does it alone
 
@@ -150,17 +159,19 @@ def test_contracts_escalate_and_stay_achievable():
         contracts = [make_contract(level, chem, rng) for level in range(1, 8)]
         assert [c.orders[0].species for c in contracts[:4]] == [chem.target(n) for n in range(1, 5)]
         assert contracts[6].orders[0].purity > contracts[3].orders[0].purity
-        assert contracts[6].feed.get(chem.waste, 0) > 0 and contracts[0].feed.get(chem.waste, 0) == 0
+        assert not contracts[0].dirty() and contracts[0].bought is None  # contract 1: clean, nothing to buy
+        assert contracts[6].dirty()  # past the chain: always dirty
         assert contracts[6].base_pay > contracts[0].base_pay
         assert len(contracts[0].orders) == 1 and len(contracts[2].orders) == 2
         for c in contracts:
             species = [o.species for o in c.orders]
             assert len(set(species)) == len(species)
-            assert all(s in chem.species[len(chem.feed) :] for s in species)  # only products, never feed or waste
+            assert all(s in chem.products for s in species)  # only products, never raw materials or waste
+            assert set(c.feeds) == set(chem.raws_at(c.level))
             cost = sum(o.quantity_gal * chem.feed_per_gal(o.species) for o in c.orders)
             # quantities round to 100 gal, with a 100 gal minimum per order
             rounding = sum((100 if o.quantity_gal <= 100 else 50) * chem.feed_per_gal(o.species) for o in c.orders)
-            assert cost <= MAX_YIELD_SHARE * c.feed.total() * 1.1 + rounding
+            assert cost <= MAX_YIELD_SHARE * c.feed_total * 1.1 + rounding
 
 
 def test_contract_counts_only_on_spec_product():
@@ -282,7 +293,8 @@ def test_advance_keeps_the_plant_and_restocks():
     assert run.money == money
     assert run.product.received.total() == 0
     assert run.product.spec == run.contract.orders[0].spec
-    assert run.feed.stock.total() == pytest.approx(run.contract.feed.total())
+    for s, stock in run.contract.feeds.items():
+        assert run.feeds[f"FEED {s}"].stock.total() == pytest.approx(stock.total())
     assert run.restarts_left == RESTARTS
     assert run.offspec_total == 0
 
@@ -312,7 +324,8 @@ def test_next_contract_feed_is_sized_in_the_background():
     nxt = run.next_contract
     run.settle_feed(wait=True)
     assert not run.feed_pending
-    assert nxt.rolled_feed is not None and nxt.feed.total() >= nxt.rolled_feed.total() - 1
+    assert nxt.rolled_feeds is not None
+    assert all(nxt.feeds[s].total() >= nxt.rolled_feeds[s].total() - 1 for s in nxt.feeds)
 
 
 def test_a_reroll_supersedes_the_earlier_feed_sizing():
@@ -325,4 +338,61 @@ def test_a_reroll_supersedes_the_earlier_feed_sizing():
     assert run._feed_job is not first
     run.advance(run.grant)  # waits for the latest sizing and starts the contract with it
     assert run._feed_job is None
-    assert run.contract.feed.total() > 0
+    assert run.contract.feed_total > 0
+
+
+# -- physical properties and the purity cap ---------------------------------------------
+
+
+def test_every_run_rolls_physical_properties():
+    from goop_sim.sim.chemistry import ALPHAS, CLOSE_ALPHA, FIRST_PRODUCT_MIN_ALPHA
+
+    close = 0
+    for seed in range(200):
+        chem = generate_chemistry(random.Random(seed))
+        again = generate_chemistry(random.Random(seed))
+        p = chem.props
+        assert p.ladder == again.props.ladder and p.alpha == again.props.alpha and p.phase == again.props.phase
+        assert sorted(p.ladder) == sorted(chem.all_species) and len(p.alpha) == len(p.ladder) - 1
+        assert all(a in ALPHAS or a == CLOSE_ALPHA for a in p.alpha)
+        assert set(p.phase.values()) <= {"aq", "org"}
+        first = chem.target(1)
+        i = p.ladder.index(first)
+        for j in (i - 1, i):
+            if 0 <= j < len(p.alpha) and p.alpha[j] != CLOSE_ALPHA:  # (a later product's close partner: not there at contract 1)
+                assert p.alpha[j] >= FIRST_PRODUCT_MIN_ALPHA  # contract 1 is never a hard split
+        if CLOSE_ALPHA in p.alpha:
+            close += 1
+            j = p.alpha.index(CLOSE_ALPHA)
+            a, b = p.ladder[j], p.ladder[j + 1]
+
+            def way_around(product, partner):
+                reaction = next((r for r in chem.chain[1:] if product in r.products), None)
+                return reaction is not None and (partner in reaction.reactants or p.phase[partner] != p.phase[product])
+
+            assert way_around(a, b) or way_around(b, a)  # react it away, or decant it
+    assert 40 < close < 140
+
+
+def test_contract_purities_are_capped_to_what_the_plant_can_reach():
+    from goop_sim.content import solver
+
+    for seed in range(10):
+        run = RunState(seed=seed)
+        assert solver.first_unmet(run.owned, run.chem, run.contract) is None  # contract 1: the hand is enough
+        run.complete_contract()
+        run.settle_feed(wait=True)
+        rails = run.rails()
+        assert solver.first_unmet(rails, run.chem, run.next_contract) is None  # with the NEEDED offers
+        assert all(o.purity >= solver.MIN_PURITY for o in run.next_contract.orders)
+
+
+def test_steam_is_charged_at_payout_and_carried_over_restarts():
+    from goop_sim.run.contract import STEAM_FEE
+
+    run = RunState(seed=3)
+    run.net.steam = 1000.0
+    pay = run.preview_payout()
+    assert pay.steam_fee == pytest.approx(1000 * STEAM_FEE)
+    run.restart()
+    assert run.steam_total == pytest.approx(1000)

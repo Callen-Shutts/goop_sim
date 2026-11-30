@@ -7,6 +7,7 @@ dependencies = ["pygame-ce>=2.5"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+build = ["pyinstaller>=6.10"]
 
 [project.scripts]
 goop-sim = "goop_sim.main:main"

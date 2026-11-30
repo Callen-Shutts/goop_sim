@@ -5,12 +5,12 @@ from goop_sim.content.archetypes import archetype_of
 from goop_sim.content.store import SALE_DISCOUNT, SLOT_TITLES, column_cut, compare, delta_text
 from goop_sim.run.state import RunState
 from goop_sim.scenes.base import Scene
-from goop_sim.sim.equipment import Mixer, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import Decanter, Mixer, Pump, Reactor, Separator, Splitter, Tank
 from goop_sim.ui import theme, widgets
 
 TOP = theme.TOOLBAR_HEIGHT
 CARD_W, CARD_H, GAP = 400, 310, 20
-PANELS_BOTTOM = 160  # payout and next-contract panels end above this
+PANELS_BOTTOM = 178  # payout and next-contract panels end above this
 SELL_CARD_W, SELL_CARD_H = 210, 84
 # Screen layout, recomputed from the window size by relayout() (the Game calls it on resize).
 W = H = 0
@@ -32,7 +32,7 @@ relayout(*settings.MIN_SIZE)
 PICK_ROW = 58
 
 # Stand-ins for drawing an upgrade's icon (the kind of unit it improves).
-_ICON_FOR = {"reactor": Reactor("R"), "column": Separator("C"), "pump": Pump("P"), "tank": Tank("T")}
+_ICON_FOR = {"reactor": Reactor("R"), "column": Separator("C"), "decanter": Decanter("D"), "pump": Pump("P"), "tank": Tank("T")}
 
 
 def _fee(amount: float) -> str:
@@ -126,10 +126,29 @@ class StoreScene(Scene):
             self.on_click(event.pos)
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
-                self.picking = None
-                self.sell_armed = None
+                self.cancel()
             elif event.key == pygame.K_RETURN and not self.picking:
                 self.leave()
+
+    def cancel(self) -> bool:
+        """Esc: close the upgrade picker or disarm a sale. True if there was one (otherwise Esc
+        opens the pause menu)."""
+        busy = bool(self.picking or self.sell_armed)
+        self.picking = None
+        self.sell_armed = None
+        return busy
+
+    def scene_record(self) -> dict:
+        return {"scene": "store"}
+
+    def saved(self) -> None:
+        """Autosave after anything that spends or earns money, so quitting can't undo a reroll."""
+        autosave = getattr(self.game, "autosave", None)
+        if autosave:
+            autosave()
+
+    def menu_rect(self) -> pygame.Rect:
+        return pygame.Rect(20, H - 66, 140, 46)
 
     def on_click(self, pos):
         if self.picking:
@@ -160,10 +179,13 @@ class StoreScene(Scene):
             if self.run.reroll():
                 kept = next((o for o in self.run.offers if o.locked), None)
                 self.say("New stock." + (f" Kept {kept.title}." if kept else ""))
+                self.saved()
             else:
                 self.say("Not enough money to reroll.", ok=False)
         elif self.continue_rect().collidepoint(pos):
             self.leave()
+        elif self.menu_rect().collidepoint(pos):
+            self.game.open_menu()
 
     def buy(self, offer):
         self.sell_armed = None
@@ -180,11 +202,13 @@ class StoreScene(Scene):
             return
         if self.run.buy(offer):
             self.say(f"Bought {offer.item.name} {offer.title} for ${offer.price:,}. It's in your inventory.")
+            self.saved()
 
     def apply_upgrade(self, offer, eq):
         preview = offer.item.preview(eq)
         if self.run.buy(offer, eq):
             self.say(f"{offer.title} on {eq.name}: {preview}.")
+            self.saved()
         else:
             self.say(f"Couldn't apply {offer.title} to {eq.name}.", ok=False)
         self.picking = None
@@ -197,6 +221,7 @@ class StoreScene(Scene):
         price = self.run.sell_price(eq)
         if self.run.sell(eq):
             self.say(f"Sold {eq.name} for ${price:,}.")
+            self.saved()
         self.sell_armed = None
         self.sell_scroll = min(self.sell_scroll, self.max_sell_scroll())
 
@@ -229,20 +254,21 @@ class StoreScene(Scene):
         label = f"REROLL  ${run.reroll_cost}" + ("  (KEEPS LOCKED)" if locked else "")
         widgets.draw_button(surface, self.mid, self.reroll_rect(), label, theme.KEY if can_reroll else theme.KEY_DISABLED)
         widgets.draw_button(surface, self.mid, self.continue_rect(), "NEXT CONTRACT  [ENTER]", theme.KEY_ACTIVE)
+        widgets.draw_button(surface, self.mid, self.menu_rect(), "MENU  [ESC]", theme.KEY)
 
         if self.picking:
             self.draw_picker(surface)
 
     def draw_payout(self, surface):
         pay = self.run.last_payout
-        rect = pygame.Rect(20, 50, 400, 100)
+        rect = pygame.Rect(20, 50, 400, 118)
         widgets.draw_frame(surface, self.font, rect, "CONTRACT PAYOUT")
         if not pay:
             return
         rows = [
             ("BASE PAY", f"${pay.base:,.0f}", theme.TEXT),
             (f"PURITY BONUS  ({pay.avg_purity:.1%} avg)", f"+${pay.purity_bonus:,.0f}", theme.OK),
-            ("OFF-SPEC + SPILL FEES", _fee(pay.offspec_fee + pay.spill_fee), theme.ALARM),
+            ("OFF-SPEC, SPILL, STEAM" + (", BOUGHT" if pay.bought_fee else ""), _fee(pay.offspec_fee + pay.spill_fee + pay.steam_fee + pay.bought_fee), theme.ALARM),
             ("PAID", f"${pay.total:,}", theme.WARN),
         ]
         for j, (label, value, color) in enumerate(rows):
@@ -252,7 +278,7 @@ class StoreScene(Scene):
             widgets.draw_text(surface, font, (rect.right - 12, y), value, color, "topright")
 
     def draw_next(self, surface):
-        rect = pygame.Rect(440, 50, W - 460, 100)
+        rect = pygame.Rect(440, 50, W - 460, 118)
         widgets.draw_frame(surface, self.font, rect, "NEXT CONTRACT")
         nxt = self.run.next_contract
         x, y = rect.x + 12, rect.y + 28
@@ -262,8 +288,8 @@ class StoreScene(Scene):
             widgets.draw_text(surface, self.font, (rect.right - 12, y), "+ NEW PRODUCT OUTLET", theme.WARN, "topright")
         elif nxt and self.run.feed_pending:
             widgets.draw_text(surface, self.font, (rect.right - 12, y), "SIZING FEED...", theme.MUTED, "topright")
-        elif nxt and nxt.rolled_feed and nxt.feed.total() > nxt.rolled_feed.total() * 1.01:
-            widgets.draw_text(surface, self.font, (rect.right - 12, y), f"FEED {nxt.feed.total():,.0f} GAL (EXTRA SUPPLIED)", theme.TEXT, "topright")
+        elif nxt and nxt.topped_up():
+            widgets.draw_text(surface, self.font, (rect.right - 12, y), f"FEED {', '.join(nxt.topped_up())}: EXTRA SUPPLIED", theme.TEXT, "topright")
         needed = [o for o in self.run.offers if o.needed and not o.sold]
         if needed:
             cost = sum(o.price for o in needed)
@@ -275,10 +301,33 @@ class StoreScene(Scene):
             icon = pygame.Rect(x, y + 22, 40, 40)
             pygame.draw.rect(surface, theme.BACKGROUND, icon)
             widgets.draw_icon(surface, self.grant[0], icon.inflate(-6, -6))
-            widgets.draw_text(surface, self.mid, (icon.right + 10, icon.y + 2), "NEW REACTION - FREE REACTOR", theme.OK, "topleft")
+            free = "FREE REACTOR + PUMP" if len(self.grant) > 1 else "FREE REACTOR"
+            widgets.draw_text(surface, self.mid, (icon.right + 10, icon.y + 2), f"NEW REACTION - {free}", theme.OK, "topleft")
             widgets.draw_text(surface, self.font, (icon.right + 10, icon.y + 22), f"{names}  ({widgets.describe(self.grant[0])})", theme.TEXT, "topleft")
         else:
             widgets.draw_text(surface, self.mid, (x, y + 30), "No new reaction: expect more volume, higher purity, dirtier feed.", theme.WARN, "topleft")
+        if nxt:
+            self.draw_feeds(surface, nxt, (x, rect.bottom - 22))
+
+    def draw_feeds(self, surface, nxt, pos):
+        """One line: each raw feed (its grade if it isn't pure; NEW INLET when it arrives with
+        this contract), then the BUY offer if there is one."""
+        level = self.run.level + 1
+        parts, warn = [], False
+        for s, stock in nxt.feeds.items():
+            label = s
+            if s in nxt.dirty():
+                label += f" ({nxt.dirty()[s]})"
+                warn = True
+            if level > 1 and self.run.chem.raws.get(s) == level:
+                label += " NEW INLET"
+                warn = True
+            parts.append(label)
+        text = "FEEDS  " + "   ".join(parts)
+        x, y = pos
+        end = widgets.draw_text(surface, self.font, (x, y), text, theme.WARN if warn else theme.TEXT, "topleft")
+        if nxt.bought:
+            widgets.draw_text(surface, self.font, (end.right + 24, y), f"OPTIONAL: BUY {nxt.bought.summary}", theme.OK, "topleft")
 
     def draw_offer(self, surface, i, offer):
         rect = self.card_rect(i)

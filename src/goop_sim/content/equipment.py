@@ -3,7 +3,7 @@
 import random
 
 from goop_sim.sim.chemistry import Chemistry, Reaction, side_reaction_for
-from goop_sim.sim.equipment import Equipment, Mixer, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import Decanter, Equipment, Mixer, Pump, Reactor, Separator, Splitter, Tank
 
 SIDE_REACTION_CHANCE = 0.35
 
@@ -45,37 +45,25 @@ def make_reactor(rng: random.Random, namer: Namer, chem: Chemistry, reaction: Re
     return reactor
 
 
-def split_lights(rng: random.Random, chem: Chemistry, apart: Reaction | None = None, against=()) -> set[str]:
-    """Which species a column sends to the top.
-
-    With `apart`, that reaction's product goes one way and all of its reactants (and every
-    species in `against`, e.g. what else is in the stream) the other (which way is random), so the
-    product can be purified. Otherwise a random subset of 1-3 species.
-    """
-    species = chem.all_species
-    if apart:
-        product = next(iter(apart.products))
-        others = [s for s in species if s != product and s not in apart.reactants and s not in against]
-        tag_along = set(rng.sample(others, rng.randint(0, min(2, len(others)))))
-        lights = {product} | tag_along
-        if rng.random() < 0.5:  # flip: product to the bottom instead
-            lights = set(species) - lights
-        return lights
-    return set(rng.sample(species, rng.randint(1, min(3, len(species) - 1))))
+def make_column(rng: random.Random, namer: Namer, chem: Chemistry, stages=(10, 12, 14, 16), rated=(100, 150, 200, 300)) -> Separator:
+    """A tray column: distils by the run's volatility ladder at a cut the player sets."""
+    return Separator(namer("C"), props=chem.props, stages=rng.choice(stages), rated_gpm=rng.choice(rated), cut=default_cut(chem), trait="column.standard")
 
 
-def column_top(rng: random.Random, chem: Chemistry, lights: set[str], leak: tuple[float, float]) -> dict[str, float]:
-    """Top-outlet share per species: lights go up, the rest down, each leaking a little the wrong way."""
-    return {s: round(1 - rng.uniform(*leak) if s in lights else rng.uniform(*leak), 3) for s in chem.all_species}
+def default_cut(chem: Chemistry, species: str | None = None) -> int:
+    """A sensible starting cut: next to `species` (default contract 1's product), on its easier
+    side, so a new column already does something useful."""
+    props = chem.props
+    target = species or next(iter(chem.chain[0].products))
+    i = props.ladder.index(target)
+    sides = [(props.alpha[i - 1], i - 1)] if i > 0 else []
+    if i < len(props.alpha):
+        sides.append((props.alpha[i], i))
+    return max(sides)[1]
 
 
-def make_separator(rng: random.Random, namer: Namer, chem: Chemistry, apart: Reaction | None = None, against=()) -> Separator:
-    """Sharp for a random subset of species: those mostly go top, the rest mostly go bottom.
-    With `apart`, a high-purity column that can separate that reaction's product (see split_lights)."""
-    lights = split_lights(rng, chem, apart, against)
-    leak = (0.01, 0.05) if apart else (0.02, 0.15)  # the guaranteed column is a high-purity one
-    top = column_top(rng, chem, lights, leak)
-    return Separator(namer("C"), top=top, rated_gpm=rng.choice([100, 150, 200, 300]), trait="column.standard")
+def make_decanter(rng: random.Random, namer: Namer, chem: Chemistry, leak=(0.03, 0.06), rated=(200, 300)) -> Decanter:
+    return Decanter(namer("D"), props=chem.props, leak=round(rng.uniform(*leak), 3), rated_gpm=rng.choice(rated), trait="decanter.standard")
 
 
 def make_splitter(rng: random.Random, namer: Namer, chem: Chemistry) -> Splitter:
@@ -90,7 +78,7 @@ RARITY_PREMIUM = {"common": 1.0, "uncommon": 1.4, "rare": 1.8}  # rarer units co
 
 
 def split_sharpness(eq: Separator) -> float:
-    """0 = no separation (everything 50/50), 1 = perfect."""
+    """0 = no separation (everything 50/50), 1 = perfect (fixed columns)."""
     return sum(abs(f - 0.5) * 2 for f in eq.top.values()) / max(1, len(eq.top))
 
 
@@ -104,8 +92,12 @@ def price_of(eq: Equipment) -> int:
         value = 60 + eq.capacity_gal / 50
     elif isinstance(eq, Reactor):
         value = 150 + 600 * eq.conversion + 1.1 * eq.rated_gpm - (130 if eq.side else 0)
+    elif isinstance(eq, Decanter):
+        value = 150 + 0.5 * eq.rated_gpm + 3000 * max(0.0, 0.06 - eq.leak)
+    elif isinstance(eq, Separator) and eq.distills:
+        value = 60 + 10 * eq.stages + 0.7 * eq.rated_gpm  # stages are what you pay for
     elif isinstance(eq, Separator):
-        value = 100 + 600 * split_sharpness(eq) ** 4 + 0.7 * eq.rated_gpm  # the last few % of purity cost the most
+        value = 100 + 600 * split_sharpness(eq) ** 4 + 0.7 * eq.rated_gpm
     elif isinstance(eq, Splitter):
         value = 120 + 3000 * max(0.0, 0.05 - eq.step)  # finer steps cost more
     elif isinstance(eq, Mixer):
@@ -117,21 +109,30 @@ def price_of(eq: Equipment) -> int:
 
 
 def starting_hand(rng: random.Random, chem: Chemistry, namer: Namer) -> list[Equipment]:
-    """Just enough to make contract 1's product: a reactor, a column that purifies its product,
-    two pumps, a tank and a splitter. Everything else is bought."""
-    return [
+    """Just enough to make contract 1's product: a reactor, a tray column (its cut starts next to
+    the product), two pumps, a tank and a splitter; with two raw materials, a third pump and a
+    mixer to join their inlets. Everything else is bought. RunState makes sure the hand can beat
+    contract 1."""
+    hand = [
         make_reactor(rng, namer, chem, chem.chain[0]),
         make_pump(rng, namer, chem),
         make_pump(rng, namer, chem),
         make_tank(rng, namer, chem),
-        make_separator(rng, namer, chem, apart=chem.chain[0], against=[*chem.feed, chem.waste]),
+        make_column(rng, namer, chem, stages=(12, 14, 16)),
         make_splitter(rng, namer, chem),
     ]
+    if len(chem.raws_at(1)) > 1:
+        hand += [make_pump(rng, namer, chem), make_mixer(rng, namer, chem)]
+    return hand
 
 
 def level_grant(rng: random.Random, chem: Chemistry, namer: Namer, level: int) -> list[Equipment]:
     """Free equipment for reaching `level`: the new reaction's reactor. Purifying its product is
-    up to you; the store guarantees an offer that can (see content/store.contract_item)."""
+    up to you; the store guarantees an offer that can (see content/store.contract_item). A
+    reaction that brings a new raw material comes with a pump for its inlet."""
     if 1 < level <= len(chem.chain):
-        return [make_reactor(rng, namer, chem, chem.chain[level - 1])]
+        grant = [make_reactor(rng, namer, chem, chem.chain[level - 1])]
+        if any(first == level for first in chem.raws.values()):
+            grant.append(make_pump(rng, namer, chem))
+        return grant
     return []

@@ -2,7 +2,7 @@ import pytest
 
 from goop_sim.sim.equipment import Mixer, Outlet, Pump
 from goop_sim.sim.network import Network, Port
-from goop_sim.ui.geometry import HOP_RADIUS, LANE, route_pipes
+from goop_sim.ui.geometry import HOP_RADIUS, LANE, rect_of, route_pipes
 
 
 def placed(eq, pos):
@@ -53,3 +53,65 @@ def test_no_jumps_without_crossings():
     path, hops = route_pipes(net.pipes)[pipe]
     assert hops == []
     assert path[0][0] < path[-1][0]
+
+
+def test_line_jump_fills_only_once_the_liquid_front_reaches_it():
+    from goop_sim.ui.widgets import color_at
+
+    points = [(0, 0), (50, 0), (100, 0)]
+    red = (255, 0, 0)
+    assert color_at(points, [(0.0, 0.4, red)], (50, 0)) is None  # front not there yet
+    assert color_at(points, [(0.0, 0.6, red)], (50, 0)) == red
+    assert color_at(points, [], (50, 0)) is None
+
+
+def test_moving_units_does_not_change_what_a_pipe_holds():
+    from goop_sim.sim.equipment import Pump
+    from goop_sim.sim.network import Network, Port
+    from goop_sim.sim.stream import Stream
+
+    a, b = Pump("A", pos=(0, 0)), Pump("B", pos=(100, 0))
+    net = Network()
+    net.add(a)
+    net.add(b)
+    pipe = net.connect(Port(a, "out"), Port(b, "in"))
+    pipe.push(Stream(A=pipe.capacity_gal))
+    assert pipe.fill == 1.0
+    b.pos = (2000, 900)  # dragged far away, or moved by tidy
+    assert pipe.fill == 1.0
+
+
+def _rows():
+    """Two rows of a wrapped plant: R1 -> R2 on top, with a unit under them in the next row."""
+    from goop_sim.sim.equipment import Pump, Reactor
+    from goop_sim.sim.network import Network
+
+    r1, r2 = Reactor("R1", pos=(200, 100)), Reactor("R2", pos=(700, 100))
+    low1, low2 = Pump("P1", pos=(450, 500)), Pump("P2", pos=(800, 500))
+    net = Network()
+    for eq in (r1, r2, low1, low2):
+        net.add(eq)
+    return net, r1, r2, low1, low2
+
+
+def test_recycle_within_a_row_stays_above_the_next_row():
+    from goop_sim.sim.network import Port
+    from goop_sim.ui.geometry import pipe_points
+
+    net, r1, r2, low1, _low2 = _rows()
+    loop = net.connect(Port(r2, "out"), Port(r1, "in"))
+    pts = pipe_points(loop, 0, net.equipment)
+    bottom_run = max(y for _x, y in pts)
+    assert rect_of(r1).bottom < bottom_run < rect_of(low1).top  # in the gap, not under row 2
+
+
+def test_recycle_back_up_a_row_rises_through_the_gap():
+    from goop_sim.sim.network import Port
+    from goop_sim.ui.geometry import pipe_points
+
+    net, r1, _r2, low1, low2 = _rows()
+    loop = net.connect(Port(low2, "out"), Port(r1, "in"))
+    pts = pipe_points(loop, 0, net.equipment)
+    assert max(y for _x, y in pts) <= rect_of(low2).centery  # never dips under its own row
+    run = [ya for (xa, ya), (xb, yb) in zip(pts, pts[1:]) if ya == yb and abs(xa - xb) > 100]
+    assert run and rect_of(r1).bottom < run[0] < rect_of(low1).top

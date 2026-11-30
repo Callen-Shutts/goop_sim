@@ -4,7 +4,7 @@ import statistics
 import pytest
 
 from goop_sim.content.archetypes import ARCHETYPES, CATALOG, RARITIES, archetype_of, make, rarity_weights, roll_rarity, sold
-from goop_sim.content.equipment import Namer, make_pump, make_reactor, make_separator, make_tank, price_of, split_sharpness
+from goop_sim.content.equipment import Namer, make_column, make_pump, make_reactor, make_tank, price_of
 from goop_sim.content.store import (
     SALE_DISCOUNT,
     SLOTS,
@@ -22,7 +22,7 @@ from goop_sim.content.upgrades import TYPES, UPGRADE_TYPES, Upgrade, roll_upgrad
 from goop_sim.run.contract import Contract, Order
 from goop_sim.run.state import RunState
 from goop_sim.sim.chemistry import generate_chemistry, parse
-from goop_sim.sim.equipment import Mixer, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import Decanter, Mixer, Pump, Reactor, Separator, Splitter, Tank
 from goop_sim.sim.stream import Stream
 
 SEEDS = range(30)
@@ -48,7 +48,7 @@ def primary(eq):
 
 
 def test_every_sold_archetype_builds_a_tagged_unit_of_its_kind():
-    kinds = {"pump": Pump, "tank": Tank, "reactor": Reactor, "column": Separator, "splitter": Splitter, "mixer": Mixer}
+    kinds = {"pump": Pump, "tank": Tank, "reactor": Reactor, "column": Separator, "decanter": Decanter, "splitter": Splitter, "mixer": Mixer}
     for arch in sold():
         for rarity in RARITIES:
             eq = build(arch.key, rarity)
@@ -63,7 +63,7 @@ def test_standard_archetypes_are_dealt_not_sold():
     for kind in ("pump", "tank", "reactor", "column", "splitter", "mixer"):
         assert ARCHETYPES[f"{kind}.standard"] not in sold()
     rng, chem, namer = chem_and_tools()
-    for eq in (make_pump(rng, namer, chem), make_tank(rng, namer, chem), make_reactor(rng, namer, chem, chem.chain[0]), make_separator(rng, namer, chem)):
+    for eq in (make_pump(rng, namer, chem), make_tank(rng, namer, chem), make_reactor(rng, namer, chem, chem.chain[0]), make_column(rng, namer, chem)):
         assert eq.trait.endswith(".standard") and eq.rarity == "common"
 
 
@@ -83,9 +83,12 @@ def test_archetypes_are_lopsided():
     catalyst, throughput = build("reactor.catalyst", "uncommon"), build("reactor.throughput", "uncommon")
     assert catalyst.conversion > throughput.conversion and catalyst.rated_gpm < throughput.rated_gpm
     sharp, bulk = build("column.sharp", "uncommon"), build("column.capacity", "uncommon")
-    assert split_sharpness(sharp) > split_sharpness(bulk) and sharp.rated_gpm < bulk.rated_gpm
-    polisher = build("column.polisher", "rare")
-    assert split_sharpness(polisher) > 0.99 and polisher.rated_gpm < 100
+    assert sharp.stages > bulk.stages and sharp.rated_gpm < bulk.rated_gpm
+    superfrac = build("column.polisher", "rare")
+    assert superfrac.stages >= 50 and superfrac.rated_gpm < 100
+    assert all(eq.distills for eq in (sharp, bulk, superfrac))
+    decanter = build("decanter.standard", "rare")
+    assert not decanter.distills and decanter.steam_factor == 0 and decanter.n_in == 2
     for seed in SEEDS:
         assert build("reactor.selective", "common", seed).side is None
     assert build("splitter.precision", "common").step == pytest.approx(0.01)
@@ -137,14 +140,17 @@ def test_suppressor_only_fits_reactors_with_a_side_reaction():
     assert not up.fits(r)
 
 
-def test_retray_sharpens_every_split():
-    c = Separator("C", top={"A": 0.9, "B": 0.1, "W": 0.2})
-    up = upgrade("upgrade.retray", "rare")  # leaks x0.3
-    before = split_sharpness(c)
+def test_retray_adds_stages_and_sharpens_the_cut():
+    _rng, chem, _namer = chem_and_tools()
+    c = Separator("C", props=chem.props, stages=12, cut=1)
+    light, heavy = c.keys
+    before = c.top[light] - c.top[heavy]
+    up = upgrade("upgrade.retray", "rare")
+    assert up.preview(c) == f"STAGES 12 -> {12 + up.strength:.0f}"
     up.apply(c)
-    assert c.top == pytest.approx({"A": 0.97, "B": 0.03, "W": 0.06})
-    assert split_sharpness(c) > before
-    assert not upgrade("upgrade.retray").fits(Separator("C", top={"A": 1.0, "B": 0.0}))
+    assert c.stages == 12 + up.strength and c.top[light] - c.top[heavy] > before
+    assert not upgrade("upgrade.retray").fits(Separator("C", top={"A": 0.9, "B": 0.1}))  # a fixed splitter
+    assert not upgrade("upgrade.retray").fits(Decanter("D", props=chem.props))
 
 
 def test_impeller_debottleneck_and_extension():
@@ -155,7 +161,7 @@ def test_impeller_debottleneck_and_extension():
     r = Reactor("R", reaction=parse("A>B"), rated_gpm=100)
     c = Separator("C", top={"A": 0.9}, rated_gpm=200)
     deb = upgrade("upgrade.debottleneck", "rare")  # x1.8
-    assert deb.fits(r) and deb.fits(c) and not deb.fits(p)
+    assert deb.fits(r) and deb.fits(c) and not deb.fits(p) and deb.fits(Decanter("D"))
     deb.apply(r)
     deb.apply(c)
     assert r.rated_gpm == 180 and c.rated_gpm == 360
@@ -168,15 +174,15 @@ def test_upgrades_never_fit_fixed_units_and_rarer_is_stronger():
     run = RunState(seed=0)
     for t in TYPES:
         assert not Upgrade(t, "rare").fits(run.feed)
-        strengths = t.strength if t.key != "upgrade.retray" else [-s for s in t.strength]  # retray: smaller factor = stronger
-        assert list(strengths) == sorted(strengths)
+        assert list(t.strength) == sorted(t.strength)
         assert list(t.price)[RARITIES.index(t.min_rarity):] == sorted(t.price[RARITIES.index(t.min_rarity):])
 
 
 def test_every_upgrade_previews_and_applies_on_a_fitting_unit():
     units = {
         "reactor": Reactor("R", reaction=parse("A>B"), conversion=0.6, rated_gpm=100, side=parse("A>W"), side_conversion=0.1),
-        "column": Separator("C", top={"A": 0.9, "B": 0.1}, rated_gpm=100),
+        "column": Separator("C", props=generate_chemistry(random.Random(0)).props, stages=12, rated_gpm=100),
+        "decanter": Decanter("D", props=generate_chemistry(random.Random(0)).props, rated_gpm=100),
         "pump": Pump("P", min_gpm=20, max_gpm=200),
         "tank": Tank("T", capacity_gal=2000),
     }
@@ -234,15 +240,15 @@ def test_slots_do_their_jobs():
         elif isinstance(item, Reactor):
             assert next(iter(item.reaction.products)) in wanted
             assert item.reaction in run.chem.known(run.level + 1)
-        elif isinstance(item, Separator):  # the column separates something the contract wants
-            assert any((item.top[s] > 0.5) != (item.top[r] > 0.5) for s in wanted for r in item.top if r != s)
+        elif isinstance(item, Separator):  # a column (any cut) or a decanter
+            assert item.distills or isinstance(item, Decanter)
         else:
             assert isinstance(item, Pump)
-        if plant.needed:  # a second fix when one column isn't enough for the contract
-            assert isinstance(plant.item, Separator) and contract.needed
+        if plant.needed:  # a second fix when one isn't enough for the contract
+            assert isinstance(plant.item, (Separator, Reactor)) and contract.needed
         else:
             assert plant.is_upgrade and run.targets(plant)
-        assert wild.rarity in ("uncommon", "rare")
+        assert wild.needed or wild.rarity in ("uncommon", "rare")  # (a third fix when two aren't enough)
 
 
 def test_store_guarantees_a_fix_when_the_plant_cant_meet_the_next_contract():
@@ -259,30 +265,34 @@ def test_store_guarantees_a_fix_when_the_plant_cant_meet_the_next_contract():
             continue
         needed_seen += 1
         assert contract_offer.needed == f"{unmet.species} AT {unmet.purity:.0%}+"
-        assert isinstance(contract_offer.item, Separator)
+        assert isinstance(contract_offer.item, (Separator, Reactor))  # stages, a decanter or a better reactor
         # with every NEEDED offer, the level solver can reach every purity
         fixes = [o.item for o in run.offers if o.needed]
         assert solver.first_unmet(future + fixes, run.chem, run.next_contract) is None
         # a reroll keeps the guarantee
         run.money = 10_000
         run.reroll()
-        assert run.offers[0].needed and isinstance(run.offers[0].item, Separator)
+        assert run.offers[0].needed and isinstance(run.offers[0].item, (Separator, Reactor))
         fixes = [o.item for o in run.offers if o.needed]
         assert solver.first_unmet(future + fixes, run.chem, run.next_contract) is None
-    assert needed_seen > 5  # many runs need a new column for contract 2
+    assert needed_seen > 5  # many runs need something new for contract 2
 
 
-def test_strict_orders_get_sharp_fixes():
-    from goop_sim.content.store import fixing_column
+def test_the_fix_is_the_cheapest_that_works_and_never_strands_the_plant():
+    from goop_sim.content import solver
+    from goop_sim.content.store import backstop_kit, fixing_item
 
-    from types import SimpleNamespace
-
-    rng, chem, namer = chem_and_tools(1)
-    order = Order(chem.target(2), 500, 0.92)
-    contract = SimpleNamespace(orders=[order], feed={s: 15_000 * f for s, f in chem.feed.items()})
-    for _ in range(40):
-        col = fixing_column(rng, chem, namer, 2, order, [], contract)
-        assert col.trait in ("column.sharp", "column.polisher")
+    for seed in range(12):
+        run = paid_run(seed)
+        contract, have = run.next_contract, run.owned + run.grant
+        unmet = solver.first_unmet(have, run.chem, contract)
+        if unmet is None:
+            continue
+        kit = backstop_kit(run.rng, run.chem, contract, have)
+        assert not solver.solve(have + kit, run.chem, contract, first=True).purity_unmet  # purities are capped to this
+        item, reserve = fixing_item(random.Random(seed), run.chem, Namer(), 2, unmet, have, contract, kit, 2)
+        assert len(reserve) <= 2
+        assert not solver.solve(have + [item] + reserve, run.chem, contract, first=True).purity_unmet
 
 
 def test_prices_rise_with_level():
@@ -310,6 +320,21 @@ def test_parts_bin_sells_basics_at_fixed_prices():
     assert run.buy_part("pump") is None and run.money == 10
 
 
+def test_flash_drum_is_a_cheap_three_stage_column_on_the_run_ladder():
+    from goop_sim.content.parts import FLASH_STAGES, PART
+
+    run = RunState(seed=0)
+    run.money = 1000
+    drum = run.buy_part("flash")
+    assert isinstance(drum, Separator) and drum.distills and drum.props is run.chem.props
+    assert drum.stages == FLASH_STAGES and drum.rated_gpm >= 600
+    assert archetype_of(drum).title == "Flash drum"
+    assert PART["flash"].price < min(price_of(build("column.sharp", r)) for r in RARITIES)
+    tray = Separator("T", props=run.chem.props, stages=14, cut=drum.cut)
+    light, heavy = drum.keys
+    assert drum.top[light] < tray.top[light]  # rough: the keys split worse than on a tray column
+
+
 def test_upgrades_are_recorded_on_the_unit():
     r = Reactor("R", reaction=parse("A>B"), conversion=0.6)
     upgrade("upgrade.catalyst").apply(r)
@@ -328,7 +353,7 @@ def test_buying_a_unit_puts_it_in_the_inventory():
 
 
 def test_buying_an_upgrade_needs_a_fitting_target():
-    run = paid_run(4)
+    run = next(r for r in map(paid_run, range(4, 40)) if r.offers[1].is_upgrade)
     plant = run.offers[1]
     run.money = 10_000
     assert not run.buy(plant)  # no target
@@ -369,8 +394,9 @@ def test_lock_survives_reroll_and_only_one_lock():
 def test_sold_offers_cannot_be_locked_and_rerolls_need_money():
     run = paid_run(6)
     run.money = 10_000
-    run.buy(run.offers[0])
-    run.toggle_lock(run.offers[0])
+    offer = run.offers[0]
+    assert run.buy(offer, next(iter(run.targets(offer)), None))  # an upgrade needs a unit to go on
+    run.toggle_lock(offer)
     assert not run.offers[0].locked
     run.money = 0
     assert not run.reroll()

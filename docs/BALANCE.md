@@ -116,6 +116,51 @@ Still inside the 10-30% target; the whole store is affordable on 16-35% of visit
 cash by contract 8 is $3.2k. No retune needed. (Feed top-ups don't affect money, so the
 simulator skips them; each simulated run now plays the real solver, so the sim runs in parallel.)
 
+## After separation physics (2026-11-29)
+
+Columns now distil by a per-run volatility ladder (stages, a cut you set, reflux), decanters split
+by phase, and columns burn steam (`STEAM_FEE` $0.004/gal at reflux 2). The economy sim adds a
+rough steam estimate from the solver's design, and its player no longer sells columns or
+decanters to raise cash. Same economy constants, 300 runs per player type:
+
+| | fail before #6 | fail before #9 | avg contracts done |
+|---|---|---|---|
+| **weighted mix** | **20.0%** | | |
+| smart | 8.7% | 12.0% | 7.55 |
+| impulsive | 43.7% | 52.0% | 5.52 |
+| frugal | 11.3% | 15.3% | 7.40 |
+
+The first version (three rare backstops at every store) had careful players failing 17.6%:
+hard runs could need three NEEDED buys before contract 2 (one a $1,200 superfractionator). The
+store's backstops now scale with the contract (`store.kit_size`: one uncommon before contract 2,
+two before contract 3, three rare after), so early hard splits lower a purity instead. NEEDED
+offers are cheaper on average than before (#2 $277, #3 $544, #4 $937) but there can be several
+per visit; careful play is harder than before (was 1-7% failing) and rarely fatal.
+
+## After feedstocks (2026-11-30)
+
+Each raw material now has its own inlet. Feeds can arrive contaminated, a late raw material
+can join, and some contracts offer an intermediate to buy. A two-raw run's starting hand gains a
+pump and a mixer, and a late raw material's grant gains a pump. Same economy constants, 300
+runs per player type:
+
+| | fail before #6 | fail before #9 | avg contracts done |
+|---|---|---|---|
+| **weighted mix** | **16.3%** | | |
+| smart | 6.3% | 9.0% | 7.64 |
+| impulsive | 36.3% | 46.7% | 5.94 |
+| frugal | 9.7% | 13.3% | 7.48 |
+
+Slightly easier than before: the extra free pump and mixer save parts-bin money. Still inside
+the 10-30% target. NEEDED offers appear on 49-63% of visits before contracts 2-4, at mean
+prices #2 $271, #3 $552 and #4 $871. Purity caps stay rare: under 1% of orders on rails
+(200-run probe), so contaminated feeds are nearly always cleaned up by the product's columns.
+
+The simulated players never buy the BUY inlet's intermediate. In real play that offer (about 40% of
+contracts from #4, never a reactant of the contract's own reaction) is a money sink worth 30-60%
+of a contract's base pay, which may tighten late-game cash, the open
+item below.
+
 ## How we got here
 
 1. Baseline with the new rules exposed a bug: the NEEDED guarantee only fixed the strictest

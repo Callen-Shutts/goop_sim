@@ -28,7 +28,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from goop_sim.content import solver  # noqa: E402
-from goop_sim.run.contract import FEED_GAL  # noqa: E402
 from goop_sim.run.state import RunState  # noqa: E402
 
 LEVELS = 8
@@ -61,14 +60,19 @@ class RunReport:
         return next((lv.level for lv in self.levels if not lv.ok), None)
 
 
+def feed_scale(contract) -> float:
+    """How far the biggest raw feed was topped up over what make_contract rolled."""
+    rolled = contract.rolled_feeds or contract.feeds
+    return round(max(st.total() / max(1.0, rolled[s].total()) for s, st in contract.feeds.items()), 2)
+
+
 def rails(seed: int, levels: int = LEVELS, dt: float = DT, stop_at_failure: bool = True) -> RunReport:
     run = RunState(seed)
     run.money = 10**9  # money isn't the question here
-    report = RunReport(seed, [r.label for r in run.chem.chain], dict(run.chem.feed))
+    report = RunReport(seed, [r.label for r in run.chem.chain], dict(run.chem.raws))
     bought = 0
     for level in range(1, levels + 1):
         contract = run.contract
-        base = FEED_GAL + 1000 * (level - 1)  # the feed make_contract rolls (before top-ups)
         res = solver.verify(run.owned, run.chem, contract, dt=dt)
         plan = res.plan
         if res.ok:
@@ -81,7 +85,7 @@ def rails(seed: int, levels: int = LEVELS, dt: float = DT, stop_at_failure: bool
             reason = "built"
         report.levels.append(
             Level(
-                level, res.ok, reason, contract.summary, bought, round(contract.feed.total() / base, 2),
+                level, res.ok, reason, contract.summary, bought, feed_scale(contract),
                 [round(p, 3) for p in plan.purities], [round(p, 3) for p in res.purities],
                 [round(d) for d in res.delivered], res.note,
             )

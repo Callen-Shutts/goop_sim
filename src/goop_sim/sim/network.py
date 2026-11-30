@@ -14,16 +14,19 @@ class Port(NamedTuple):
     index: int = 0
 
 
-GAL_PER_PX = 0.18  # pipe holdup per pixel of run between the two units
-MIN_PIPE_GAL = 4.0
+# What a pipe holds, whatever its length: enough that the front of the liquid visibly travels
+# along it, little enough that a slow branch still fills in seconds. It used to scale with the
+# distance between the units (0.18 gal/px), so long pipes on slow branches took minutes to fill
+# and moving a unit changed how much its pipes held, emptying them again.
+PIPE_GAL = 6.0
 MAX_SLUGS = 48
 
 
 @dataclass(eq=False)
 class Pipe:
     """Plug flow: liquid enters at the out-port end as a slug and only leaves the far end once
-    the pipe is full, pushed out by what enters behind it. Between units without positions
-    (tests) a pipe holds nothing and passes liquid straight through."""
+    the pipe is full (`PIPE_GAL`), pushed out by what enters behind it. Between units without
+    positions (tests) a pipe holds nothing and passes liquid straight through."""
 
     out: Port
     into: Port
@@ -32,10 +35,10 @@ class Pipe:
 
     @property
     def capacity_gal(self) -> float:
-        a, b = self.out.equipment.pos, self.into.equipment.pos
-        if a is None or b is None:
+        """The same for every placed pipe, so moving units never changes what a pipe holds."""
+        if self.out.equipment.pos is None or self.into.equipment.pos is None:
             return 0.0
-        return max(MIN_PIPE_GAL, (abs(a[0] - b[0]) + abs(a[1] - b[1])) * GAL_PER_PX)
+        return PIPE_GAL
 
     @property
     def held_gal(self) -> float:
@@ -76,7 +79,8 @@ class Pipe:
 class Network:
     """Placed equipment plus the pipes between it.
 
-    Flow model: each step, every running pump draws its setpoint from the feed or tank on its inlet.
+    Flow model: each step, every running pump draws its setpoint from the feed or tank on its inlet
+    (a tank with its level controller on sets the rate instead, to hold its level).
     That liquid passes instantly through reactors, separators, splitters, mixers and other running
     pumps until it lands in a tank or an outlet; each of those units processes the combined flow
     from all pumps once per step. Liquid with nowhere to go (open port, full tank, stopped pump,
@@ -93,6 +97,7 @@ class Network:
         self.spills: dict = {}
         self.spill_totals: dict = {}
         self.moved_gal = 0.0  # drawn by pumps during the last step
+        self.steam = 0.0  # column duty since the last reset: gallons distilled x steam factor
         self.last_dt = 0.0
         self._inbox: dict[Equipment, Stream] = {}  # per step: what reached each inline unit
         self._next: dict[Equipment, Stream] = {}  # what came back along recycle pipes, for next step
@@ -104,6 +109,7 @@ class Network:
 
     def clear_spills(self) -> None:
         self.spilled_gal = 0.0
+        self.steam = 0.0
         self.spills = {}
         self.spill_totals = {}
 
@@ -158,6 +164,35 @@ class Network:
     def disconnect(self, pipe: Pipe) -> None:
         self.pipes.remove(pipe)
 
+    def controller_of(self, pump: Pump) -> Tank | None:
+        """The tank whose level controller runs `pump` (it draws from that tank), or None."""
+        up = self.pipe_at(Port(pump, "in"))
+        if up and isinstance(up.out.equipment, Tank) and up.out.equipment.level_control:
+            return up.out.equipment
+        return None
+
+    def can_splice(self, eq: Equipment, pipe: Pipe) -> bool:
+        """Whether `eq` can be cut into `pipe`: it has an inlet and an outlet and no pipes yet."""
+        return (
+            pipe in self.pipes
+            and eq.n_in >= 1
+            and eq.n_out >= 1
+            and not any(eq in (p.out.equipment, p.into.equipment) for p in self.pipes)
+        )
+
+    def splice(self, eq: Equipment, pipe: Pipe) -> bool:
+        """Cut `eq` into `pipe` in the direction of flow: the pipe's source feeds `eq`'s first
+        inlet and `eq`'s first outlet feeds the pipe's destination. Liquid in the old pipe stays
+        in the upstream half. `eq` must already be in the network."""
+        if eq not in self.equipment or not self.can_splice(eq, pipe):
+            return False
+        self.disconnect(pipe)
+        up = self.connect(pipe.out, Port(eq, "in", 0))
+        self.connect(Port(eq, "out", 0), pipe.into)
+        if up is not None:
+            up.slugs = pipe.slugs
+        return True
+
     # -- flow -------------------------------------------------------------
 
     def step(self, dt: float) -> None:
@@ -169,6 +204,10 @@ class Network:
         columns see their true total load. Liquid coming back along a recycle pipe joins in the
         next step, so recycle loops work with or without a tank in them.
         """
+        for eq in self.equipment:
+            if isinstance(eq, Tank):  # what came in last step feeds each level controller
+                eq.inflow_gpm = eq.arrived_gal * 60 / self.last_dt if self.last_dt > 0 else 0.0
+                eq.arrived_gal = 0.0
         self.moved_gal = 0.0
         self.last_dt = dt
         self.spills = {}
@@ -200,7 +239,8 @@ class Network:
                 holdup = source.content
             else:
                 continue  # fed by inline equipment: it only boosts what is pushed into it
-            drawn = holdup.take(pump.setpoint_gpm * dt / 60)
+            gpm = source.controlled_draw_gpm(pump.max_gpm) if self.controller_of(pump) else pump.setpoint_gpm
+            drawn = holdup.take(gpm * dt / 60)
             if drawn.total() <= 0:
                 continue
             self.moved_gal += drawn.total()
@@ -282,6 +322,7 @@ class Network:
             total = stream.total()
             keep = min(1.0, eq.free_gal / total) if total > 0 else 0.0
             eq.content.add(stream.scaled(keep))
+            eq.arrived_gal += total * keep
             if keep < 1:
                 self._spill(eq, stream.scaled(1 - keep))
         elif isinstance(eq, Outlet):
@@ -310,6 +351,7 @@ class Network:
             self._forward(eq, 0, eq.run(stream, gpm, self.last_dt))
         elif isinstance(eq, Separator):
             eq.load_gpm += gpm
+            self.steam += stream.total() * eq.steam_factor
             top, bottom = eq.split(stream, gpm)
             self._forward(eq, 0, top)
             self._forward(eq, 1, bottom)

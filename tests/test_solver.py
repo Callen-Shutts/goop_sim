@@ -1,25 +1,30 @@
 """The level solver (content/solver.py): its pieces, on small hand-made plants."""
 
 import random
-from types import SimpleNamespace
-
 import pytest
 
 from goop_sim.content import solver
 from goop_sim.content.equipment import Namer, starting_hand
-from goop_sim.run.contract import Order
+from goop_sim.run.contract import Contract, Order
 from goop_sim.sim.chemistry import Chemistry, generate_chemistry, parse
 from goop_sim.sim.equipment import Reactor, Separator
 from goop_sim.sim.stream import Stream
 
 
-def contract(orders, feed):
-    return SimpleNamespace(orders=orders, feed=Stream(feed))
+def contract(orders, feeds):
+    """`feeds`: gallons of each raw material, each pure through its own inlet."""
+    return Contract(1, orders, {s: Stream({s: gal}) for s, gal in feeds.items()}, 0)
+
+
+def raw_feeds(chem, total):
+    """`total` gallons shared evenly among the run's starting raw materials."""
+    raws = chem.raws_at(1)
+    return {s: total / len(raws) for s in raws}
 
 
 def simple_chem():
-    """A -> B, then B + A -> C (feed is pure A)."""
-    return Chemistry([parse("A>B"), parse("A+B>C")], {"A": 1.0}, "W")
+    """A -> B, then B + A -> C (the only raw material is A)."""
+    return Chemistry([parse("A>B"), parse("A+B>C")], {"A": 1}, "W")
 
 
 def test_steady_out_matches_a_long_dynamic_run():
@@ -57,7 +62,7 @@ def test_needed_reactions_follow_the_chain_upstream_first():
     chem = simple_chem()
     assert solver.needed_reactions(chem, ["C"]) == chem.chain
     assert solver.needed_reactions(chem, ["B"]) == chem.chain[:1]
-    assert solver.sources_of(chem, chem.chain[1]) == ["feed", chem.chain[0]]
+    assert solver.sources_of(chem, chem.chain[1]) == ["A", chem.chain[0]]
 
 
 def test_a_reactor_alone_meets_a_loose_order_and_a_column_is_needed_for_a_strict_one():
@@ -104,7 +109,7 @@ def test_built_plant_matches_the_plan_and_meets_the_contract():
     rng = random.Random(4)
     chem = generate_chemistry(rng)
     hand = starting_hand(rng, chem, Namer())
-    c = contract([Order(chem.target(1), 800, 0.75)], {s: 15_000 * f for s, f in chem.feed.items()})
+    c = contract([Order(chem.target(1), 800, 0.75)], raw_feeds(chem, 15_000))
     res = solver.verify(hand, chem, c, dt=5)
     assert res.ok, res.note
     # the built plant's steady state agrees with the design
@@ -130,10 +135,10 @@ def test_measured_feed_is_enough_to_meet_the_contract():
     rng = random.Random(7)
     chem = generate_chemistry(rng)
     hand = starting_hand(rng, chem, Namer())
-    c = contract([Order(chem.target(1), 600, 0.75)], {s: 15_000 * f for s, f in chem.feed.items()})
-    need = solver.measure_feed(hand, chem, c, cap_gal=60_000)
-    assert 0 < need < 60_000
-    c.feed = Stream({s: need * 1.1 * f for s, f in chem.feed.items()})
+    c = contract([Order(chem.target(1), 600, 0.75)], raw_feeds(chem, 15_000))
+    need = solver.measure_feed(hand, chem, c, 60_000)
+    assert need is not None and 0 < need.total() < 60_000
+    c.feeds = {s: Stream({s: need[s] * 1.1}) for s in c.feeds}
     assert solver.verify(hand, chem, c, dt=10).ok
 
 
@@ -144,13 +149,14 @@ def test_extrapolated_feed_matches_simulating_to_the_end(monkeypatch):
         rng = random.Random(seed)
         chem = generate_chemistry(rng)
         hand = starting_hand(rng, chem, Namer())
-        c = contract([Order(chem.target(1), 2500, 0.75)], {s: 15_000 * f for s, f in chem.feed.items()})
-        quick = solver.measure_feed(hand, chem, c, cap_gal=150_000)
+        c = contract([Order(chem.target(1), 2500, 0.75)], raw_feeds(chem, 15_000))
+        quick = solver.measure_feed(hand, chem, c, 150_000)
         monkeypatch.setattr(solver, "SETTLED_TOLERANCE", -1.0)  # never settles: simulate to the end
-        full = solver.measure_feed(hand, chem, c, cap_gal=150_000)
+        full = solver.measure_feed(hand, chem, c, 150_000)
         monkeypatch.undo()
-        assert full < 150_000
-        assert full * 0.98 <= quick <= full * 1.25
+        assert full is not None and full.total() < 150_000
+        for s in full:
+            assert full[s] * 0.98 <= quick[s] <= full[s] * 1.25
 
 
 def test_measure_feed_can_be_cancelled():
@@ -159,7 +165,7 @@ def test_measure_feed_can_be_cancelled():
     rng = random.Random(7)
     chem = generate_chemistry(rng)
     hand = starting_hand(rng, chem, Namer())
-    c = contract([Order(chem.target(1), 600, 0.75)], {s: 15_000 * f for s, f in chem.feed.items()})
+    c = contract([Order(chem.target(1), 600, 0.75)], raw_feeds(chem, 15_000))
     stop = threading.Event()
     stop.set()
-    assert solver.measure_feed(hand, chem, c, cap_gal=60_000, cancel=stop) == float("inf")
+    assert solver.measure_feed(hand, chem, c, 60_000, cancel=stop) is None

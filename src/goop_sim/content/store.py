@@ -1,34 +1,38 @@
-"""The store between contracts: three offers, each in a slot with a job, plus comparisons that tell
-you how an offer stacks up against what you already own.
+"""The store between contracts: six cards in two rows, plus comparisons that tell you how an offer
+stacks up against what you already own.
 
-Slots:
-  contract - helps with the next contract. If your plant (plus the free reactor) can't reach an
-             order's purity, it is guaranteed to be a column that can (flagged NEEDED); can you
-             afford it is the run's main money pressure. Otherwise a column, reactor, pump or
-             upgrade for the contract.
-  plant    - an upgrade for a unit you already own.
-  wildcard - anything, at least uncommon.
-One offer per visit is on sale. Locked offers survive a reroll. Units in the inventory can be
-sold back for half their price.
+Rows:
+  unit    - three equipment cards. If your plant (plus the free reactor) can't reach an order's
+            purity, the first ones are guaranteed fixes (flagged NEEDED, fairly priced); can you
+            afford them is the run's main money pressure. Otherwise the first card is a column,
+            reactor or pump for the next contract and the others are anything.
+  upgrade - three upgrades for units you own.
+Store cards are marked up by rarity (MARKUP): commons are usually overpriced for what they do,
+rares are sometimes a real deal. One offer per visit is on sale. A locked offer survives a reroll.
+Units in the inventory can be sold back for half their price.
 """
 
 import random
 from dataclasses import dataclass
+from itertools import combinations
 
 from goop_sim.content.archetypes import ARCHETYPES, RARITIES, archetype_of, kind_of, make, roll_rarity, sold, tier
 from goop_sim.content import solver
 from goop_sim.content.equipment import Namer, price_of, split_sharpness
 from goop_sim.content.upgrades import Upgrade, roll_upgrade
 from goop_sim.sim.chemistry import Chemistry
-from goop_sim.sim.equipment import Equipment, Mixer, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import Decanter, Equipment, Mixer, Pump, Reactor, Separator, Splitter, Tank
 
-SLOTS = ("contract", "plant", "wildcard")
-SLOT_TITLES = {"contract": "FOR NEXT CONTRACT", "plant": "PLANT UPGRADE", "wildcard": "WILDCARD"}
+UNIT_SLOTS = UPGRADE_SLOTS = 3
+SLOTS = ("unit",) * UNIT_SLOTS + ("upgrade",) * UPGRADE_SLOTS  # top row units, bottom row upgrades
+SLOT_TITLES = {"unit": "EQUIPMENT", "upgrade": "UPGRADE"}
 SALE_DISCOUNT = 0.3
 SELL_BACK = 0.5
-WILDCARD_UPGRADE_CHANCE = 0.25
-STRICT_PURITY = 0.85  # an order this strict makes the contract slot lean to sharp columns
+STRICT_PURITY = 0.85  # an order this strict makes the contract-focused card lean to sharp columns
 PRICE_GROWTH = 0.35  # store prices rise this much per contract after the first store
+# Price multiplier range per rarity for regular store cards (not NEEDED fixes): commons usually
+# cost more than they are worth, rares can be a bargain.
+MARKUP = {"common": (1.1, 1.45), "uncommon": (0.95, 1.25), "rare": (0.75, 1.05)}
 
 
 @dataclass(eq=False)
@@ -40,6 +44,14 @@ class Offer:
     locked: bool = False
     sold: bool = False
     needed: str = ""  # set when this is the guaranteed fix: e.g. "D AT 90%+"
+    markup: float = 1.0  # price multiplier rolled for this card (see MARKUP)
+
+    @property
+    def deal(self) -> str:
+        """'DEAL' for a card priced well under its worth, 'PRICEY' for one well over, else ''."""
+        if self.needed:
+            return ""
+        return "DEAL" if self.markup < 0.95 else "PRICEY" if self.markup > 1.3 else ""
 
     @property
     def price(self) -> int:
@@ -67,9 +79,13 @@ def price_factor(level: int) -> float:
     return 1 + PRICE_GROWTH * max(0, level - 2)
 
 
-def item_price(item, level: int = 2) -> int:
+def item_price(item, level: int = 2, markup: float = 1.0) -> int:
     base = item.base_price if isinstance(item, Upgrade) else price_of(item)
-    return int(round(base * price_factor(level) / 10) * 10)
+    return int(round(base * price_factor(level) * markup / 10) * 10)
+
+
+def roll_markup(rng, rarity: str) -> float:
+    return rng.uniform(*MARKUP[rarity])
 
 
 def sell_price(eq: Equipment) -> int:
@@ -87,59 +103,120 @@ def _reaction_for(rng, chem: Chemistry, level: int, species: list[str] | None = 
 
 def _equipment(rng, chem, namer, level, arch, rarity, species=None):
     reaction = None
-    if arch.kind == "reactor" or arch.needs_reaction:
-        reaction = _reaction_for(rng, chem, level, species)
-    elif arch.kind == "column" and (species or rng.random() < 0.5):
-        reaction = _reaction_for(rng, chem, level, species)  # a column that separates a product
+    if arch.kind in ("reactor", "column") or arch.needs_reaction:
+        reaction = _reaction_for(rng, chem, level, species)  # a column's cut starts next to its product
     return make(arch, rng, namer, chem, rarity, reaction)
 
 
-def fixing_column(rng, chem, namer, level, order, owned, contract) -> Equipment:
-    """A column that, with what's owned, gets `order` to its purity in the level solver's best
-    design (see content/solver.py), with the contract's other orders still taken into account.
-    It separates the product from what is actually left in its stream (reactants, species carried
-    over from upstream, waste), not just from the reaction's reactants. It is the cheapest that
-    works: commons are tried first and rarity only climbs if it has to (a rare polisher is the
-    backstop), so the must-buy is fair rather than a luck-of-the-roll price spike."""
-    reaction = solver.reaction_making(chem, order.species)
-    plan = solver.solve(owned, chem, contract)
-    against = [k for k, f in plan.contaminants(order.species).items() if f > solver.TRACE]
+FIX_KINDS = {"column.sharp": 3, "column.polisher": 2, "column.capacity": 1, "decanter.standard": 2, "reactor.catalyst": 2}
+FIX_TRIES = 6  # candidates per rarity
+
+
+KITS = (("column.polisher", "column.polisher", "decanter.standard"), ("column.polisher", "column.polisher", "column.polisher"))
+SINGLE_KITS = (("column.polisher",), ("decanter.standard",), ("column.sharp",))
+
+
+def kit_size(level: int) -> tuple[int, str]:
+    """How many backstops (and how rare) the store may lean on for the visit before `level`: one
+    uncommon before contract 2, two before contract 3, three rare after. Early contracts with a
+    hard split then ask for less purity instead of a stack of expensive must-buys."""
+    if level <= 2:
+        return 1, "uncommon"
+    if level == 3:
+        return 2, "uncommon"
+    return 3, "rare"
+
+
+def backstop_kit(rng, chem, contract=None, owned=(), level: int = 99) -> list[Equipment]:
+    """The best the store can always fall back on (see kit_size): from two superfractionators
+    and a decanter, or three superfractionators (one of a superfractionator, decanter or packed
+    column early on), whichever lets `owned` reach the contract's purities best (the decanter
+    only helps when phases differ). Contract purities are capped to what the plant reaches with
+    these (see solver.cap_purities), and the NEEDED offers always converge on that."""
+    size, rarity = kit_size(level)
+    scratch = Namer()
+    if size == 1:
+        kits = [[make(ARCHETYPES[keys[0]], rng, scratch, chem, rarity)] for keys in SINGLE_KITS]
+    else:
+        kits = [[make(ARCHETYPES[key], rng, scratch, chem, rarity) for key in keys[:size]] for keys in KITS]
+    if contract is None:
+        return kits[0]
+
+    def reach(kit):
+        plan = solver.solve(list(owned) + kit, chem, contract)
+        return (
+            sum(min(p, o.purity + solver.PURITY_MARGIN) for o, p in zip(contract.orders, plan.purities)),
+            -sum(price_of(eq) for eq in kit),  # equally good: the cheaper backstops
+        )
+
+    return max(kits, key=reach)
+
+
+def _reaches_all(units, chem, contract) -> bool:
+    return not solver.solve(units, chem, contract, first=True).purity_unmet
+
+
+def fixing_item(rng, chem, namer, level, order, owned, contract, kit=(), slots_after: int = 0) -> tuple[Equipment, list]:
+    """The cheapest unit that, with what's owned, gets `order` to its purity in the level
+    solver's best design: more stages (a packed column or superfractionator), a decanter, or a
+    higher-conversion reactor for one of the reactions it needs. Commons are tried first.
+
+    `kit` are backstops (backstop_kit) of which `slots_after` can still be bought after this
+    one: a candidate is only taken if the plant can still reach every order with some of them,
+    so the NEEDED offers always converge. If no candidate does, a backstop is offered. Returns
+    (item, backstops still in reserve)."""
+    kit = list(kit)
     scratch = Namer()  # trial units don't use up real tag numbers
-    strict = order.purity >= STRICT_PURITY
+    reactions = solver.needed_reactions(chem, [order.species])
 
     def fixes(cand) -> bool:
         return order not in solver.solve(owned + [cand], chem, contract, first=True).purity_unmet
 
-    options = {"column.sharp": 3, "column.polisher": 2} if strict else {"column.sharp": 3, "column.capacity": 2, "column.polisher": 1}
-    best = None
+    def reserve_after(cand, pool):
+        """Backstops to keep in reserve if `cand` is bought, or None if it would strand the plant."""
+        if not pool:
+            return [] if _reaches_all(owned + [cand], chem, contract) else None
+        k = min(slots_after, len(pool))
+        for combo in combinations(pool, k):
+            if _reaches_all(owned + [cand] + list(combo), chem, contract):
+                return list(combo)
+        return None
+
+    cands = []
     for rarity in RARITIES:
-        for _ in range(8):
-            key = rng.choices(list(options), weights=list(options.values()))[0]
-            cand = make(ARCHETYPES[key], rng, scratch, chem, rarity, reaction, against)
-            if fixes(cand) and (best is None or price_of(cand) < price_of(best)):
-                best = cand
-        if best is not None:
-            break
-    if best is None:
-        best = make(ARCHETYPES["column.polisher"], rng, scratch, chem, "rare", reaction, against)
-    best.name = namer("C")
-    return best
+        for _ in range(FIX_TRIES):
+            key = rng.choices(list(FIX_KINDS), weights=list(FIX_KINDS.values()))[0]
+            reaction = rng.choice(reactions) if reactions and key.startswith("reactor") else _reaction_for(rng, chem, level, [order.species])
+            cands.append(make(ARCHETYPES[key], rng, scratch, chem, rarity, reaction))
+    cands.sort(key=price_of)
+    for cand in cands:
+        if fixes(cand):
+            reserve = reserve_after(cand, kit)
+            if reserve is not None:
+                return _named(cand, namer), reserve
+    for item in kit:  # the backstops: one that helps and keeps the rest workable
+        rest = [k for k in kit if k is not item]
+        if fixes(item) and reserve_after(item, rest) is not None:
+            return _named(item, namer), rest
+    if kit:
+        return _named(kit[0], namer), kit[1:]
+    return _named(cands[-1], namer), []
 
 
-def contract_item(rng, chem, namer, level, contract=None, owned=()) -> Equipment:
-    """Something useful for the next contract (when the plant can already meet it): a column,
-    reactor or pump for it, or an upgrade for a unit you own."""
+def _named(eq: Equipment, namer) -> Equipment:
+    eq.name = namer({"Reactor": "R", "Decanter": "D"}.get(type(eq).__name__, "C"))
+    return eq
+
+
+def contract_item(rng, chem, namer, level, contract=None) -> Equipment:
+    """Equipment for the next contract: a column, reactor or pump for its products."""
     species = [o.species for o in contract.orders] if contract else [chem.target(level)]
     strict = bool(contract) and max(o.purity for o in contract.orders) >= STRICT_PURITY
     rarity = roll_rarity(rng, level)
     roll = rng.random()
-    if roll < 0.25 and owned:
-        up = roll_upgrade(rng, level, list(owned))
-        if up:
-            return up
     if roll < 0.55:
-        weights = {"column.sharp": 3, "column.polisher": 3, "column.capacity": 1} if strict else {
-            "column.sharp": 2, "column.polisher": 1, "column.capacity": 2}
+        weights = {"column.sharp": 3, "column.polisher": 3, "column.capacity": 1, "decanter.standard": 2} if strict else {
+            "column.sharp": 2, "column.polisher": 1, "column.capacity": 2, "decanter.standard": 2}
     elif roll < 0.8:
         weights = {"reactor.catalyst": 1, "reactor.throughput": 1, "reactor.selective": 1}
     else:
@@ -148,74 +225,91 @@ def contract_item(rng, chem, namer, level, contract=None, owned=()) -> Equipment
     return _equipment(rng, chem, namer, level, ARCHETYPES[key], rarity, species)
 
 
-_WILD_KINDS = {"pump": 3, "tank": 2, "reactor": 2, "column": 2, "splitter": 1, "mixer": 1}
+_WILD_KINDS = {"pump": 3, "tank": 2, "reactor": 2, "column": 2, "decanter": 1, "splitter": 1, "mixer": 1}
 
 
-def wildcard_item(rng, chem, namer, level, owned):
-    """Anything, at least uncommon: sometimes an upgrade, usually a unit."""
-    if owned and rng.random() < WILDCARD_UPGRADE_CHANCE:
-        up = roll_upgrade(rng, level, owned, floor="uncommon")
-        if up:
-            return up
+def wildcard_item(rng, chem, namer, level) -> Equipment:
+    """Any unit, at the visit's usual rarity odds."""
     kind = rng.choices(list(_WILD_KINDS), weights=list(_WILD_KINDS.values()))[0]
     arch = rng.choice(sold(kind))
-    return _equipment(rng, chem, namer, level, arch, roll_rarity(rng, level, floor="uncommon"))
-
-
-def plant_item(rng, chem, namer, level, owned):
-    """An upgrade for something owned (a unit if nothing owned can be upgraded)."""
-    up = roll_upgrade(rng, level, owned)
-    if up:
-        return up
-    arch = rng.choice(sold())
     return _equipment(rng, chem, namer, level, arch, roll_rarity(rng, level))
 
 
-def roll_offer(slot: str, rng: random.Random, chem: Chemistry, namer: Namer, level: int, contract, owned) -> Offer:
-    """A regular offer for `slot` (no guarantee involved)."""
-    if slot == "contract":
-        item = contract_item(rng, chem, namer, level, contract, owned)
-    elif slot == "plant":
-        item = plant_item(rng, chem, namer, level, owned)
+def upgrade_item(rng, chem, namer, level, owned, avoid=()):
+    """An upgrade for something owned, preferring a type not in `avoid` (keys already on the
+    row); a unit if nothing owned can be upgraded."""
+    up = None
+    for _ in range(6):
+        up = roll_upgrade(rng, level, list(owned))
+        if up is None or up.key not in avoid:
+            break
+    if up:
+        return up
+    return wildcard_item(rng, chem, namer, level)
+
+
+def roll_offer(slot: str, rng: random.Random, chem: Chemistry, namer: Namer, level: int, contract, owned, focused: bool = False, avoid=()) -> Offer:
+    """A regular offer for `slot` (no guarantee involved), marked up by its rarity. `focused`:
+    a unit for the next contract rather than anything."""
+    if slot == "upgrade":
+        item = upgrade_item(rng, chem, namer, level, owned, avoid)
+    elif focused:
+        item = contract_item(rng, chem, namer, level, contract)
     else:
-        item = wildcard_item(rng, chem, namer, level, owned)
-    return Offer(item, slot, item_price(item, level))
+        item = wildcard_item(rng, chem, namer, level)
+    markup = roll_markup(rng, item.rarity)
+    return Offer(item, slot, item_price(item, level, markup), markup=markup)
 
 
-def _fill(slots, rng, chem, namer, level, contract, owned) -> dict:
-    """Offers for `slots`. While the plant (owned + fixes so far) can't reach the contract's
-    purities (by the level solver), the next slot gets a column that fixes the strictest unmet
-    order (flagged needed), so buying the flagged offers is always enough. Feed quantity is
-    handled separately: RunState tops up the contract's feed (see RunState.ensure_feed)."""
+def _fill(slots, rng, chem, namer, level, contract, owned, kit=(), focus: bool = True, taken=()) -> list[Offer]:
+    """Offers for `slots` (in order). While the plant (owned + fixes so far) can't reach the
+    contract's purities (by the level solver), the next unit slot gets the cheapest fix for the
+    strictest unmet order (flagged needed, not marked up), so buying the flagged offers is always
+    enough: contract purities are capped to what owned + the backstop `kit` reach. The first
+    other unit slot is focused on the next contract when `focus`. Feed quantity is handled
+    separately: RunState tops up the contract's feed (see RunState.ensure_feed)."""
     have = list(owned)
-    out = {}
-    for slot in slots:
-        unmet = solver.first_unmet(have, chem, contract) if contract is not None else None
+    reserve = list(kit)
+    keys = [k for k in taken]  # upgrade types already on the row
+    out = []
+    unit_slots = [i for i, s in enumerate(slots) if s == "unit"]
+    for i, slot in enumerate(slots):
+        unmet = None
+        if slot == "unit" and contract is not None:
+            unmet = solver.first_unmet(have, chem, contract)
         if unmet is not None:
-            col = fixing_column(rng, chem, namer, level, unmet, have, contract)
-            have.append(col)
-            out[slot] = Offer(col, slot, item_price(col, level), needed=f"{unmet.species} AT {unmet.purity:.0%}+")
-        else:
-            out[slot] = roll_offer(slot, rng, chem, namer, level, contract, owned)
+            after = sum(1 for j in unit_slots if j > i)
+            item, reserve = fixing_item(rng, chem, namer, level, unmet, have, contract, reserve, after)
+            have.append(item)
+            out.append(Offer(item, slot, item_price(item, level), needed=f"{unmet.species} AT {unmet.purity:.0%}+"))
+            continue
+        offer = roll_offer(slot, rng, chem, namer, level, contract, owned, focused=slot == "unit" and focus, avoid=keys)
+        if slot == "unit":
+            focus = False
+        elif offer.is_upgrade:
+            keys.append(offer.item.key)
+        out.append(offer)
     return out
 
 
-def stock_store(rng, chem, namer, level, contract, owned) -> list[Offer]:
-    """A fresh store for the visit before `level`: one offer per slot, one of them on sale.
-    `owned` should include the free grant: it is what the plant will have for the contract."""
-    filled = _fill(SLOTS, rng, chem, namer, level, contract, owned)
-    offers = [filled[slot] for slot in SLOTS]
+def stock_store(rng, chem, namer, level, contract, owned, kit=()) -> list[Offer]:
+    """A fresh store for the visit before `level`: three units then three upgrades, one of them
+    on sale. `owned` should include the free grant: it is what the plant will have for the
+    contract."""
+    offers = _fill(SLOTS, rng, chem, namer, level, contract, owned, kit)
     rng.choice(offers).sale = True
     return offers
 
 
-def reroll_offers(offers: list[Offer], rng, chem, namer, level, contract, owned) -> list[Offer]:
+def reroll_offers(offers: list[Offer], rng, chem, namer, level, contract, owned, kit=()) -> list[Offer]:
     """New offers in every slot except locked ones (which keep their price and sale). The
     guarantee counts a locked unit as something you'll have."""
     kept = [o for o in offers if o.locked]
     have = list(owned) + [o.item for o in kept if not o.is_upgrade]
-    filled = _fill([o.slot for o in offers if not o.locked], rng, chem, namer, level, contract, have)
-    return [o if o.locked else filled[o.slot] for o in offers]
+    focus = not any(o.slot == "unit" and not o.needed for o in kept)
+    taken = [o.item.key for o in kept if o.is_upgrade]
+    filled = iter(_fill([o.slot for o in offers if not o.locked], rng, chem, namer, level, contract, have, kit, focus, taken))
+    return [o if o.locked else next(filled) for o in offers]
 
 
 # -- comparisons ---------------------------------------------------------------------
@@ -245,6 +339,16 @@ def stats(eq: Equipment) -> list[Stat]:
             Stat("CONVERSION", eq.conversion, f"{eq.conversion:.0%}", 1.0, points=True),
             Stat("RATED FLOW", eq.rated_gpm, f"{eq.rated_gpm:.0f} GPM", 420),
             Stat("NO SIDE RXN", 1 - eq.side_conversion if eq.side else 1.0, side, 1.0, points=True),
+        ]
+    if isinstance(eq, Decanter):
+        return [
+            Stat("CLEAN SPLIT", 1 - eq.leak, f"{1 - eq.leak:.0%} BY PHASE", 1.0, points=True),
+            Stat("RATED FLOW", eq.rated_gpm, f"{eq.rated_gpm:.0f} GPM", 580),
+        ]
+    if isinstance(eq, Separator) and eq.distills:
+        return [
+            Stat("STAGES", eq.stages, f"{eq.stages:.0f}", 60),
+            Stat("RATED FLOW", eq.rated_gpm, f"{eq.rated_gpm:.0f} GPM", 580),
         ]
     if isinstance(eq, Separator):
         clean = split_sharpness(eq)
@@ -297,7 +401,11 @@ def delta_text(stat: Stat, best: float | None) -> tuple[str, int]:
 
 
 def column_cut(eq: Separator) -> str:
-    """'TOP: C W | BTM: A B' — which species a column sends where."""
+    """What a separator does, in one line: a column's stages and current cut, or which species
+    a decanter or fixed column sends where ('TOP: C W | BTM: A B')."""
+    if eq.distills:
+        light, heavy = eq.keys
+        return f"{eq.stages:.0f} STAGES, CUT {light}|{heavy}"
     top = " ".join(s for s, f in eq.top.items() if f >= 0.5) or "-"
     bottom = " ".join(s for s, f in eq.top.items() if f < 0.5) or "-"
     return f"TOP: {top} | BTM: {bottom}"
@@ -305,5 +413,5 @@ def column_cut(eq: Separator) -> str:
 
 __all__ = [
     "ARCHETYPES", "Offer", "SLOTS", "SLOT_TITLES", "Stat", "column_cut", "compare", "contract_item", "delta_text",
-    "item_price", "plant_item", "reroll_offers", "roll_offer", "sell_price", "stats", "stock_store", "tier", "wildcard_item",
+    "item_price", "reroll_offers", "roll_offer", "sell_price", "stats", "stock_store", "tier", "upgrade_item", "wildcard_item",
 ]
