@@ -40,7 +40,13 @@ relayout(*settings.MIN_SIZE)
 PICK_ROW = 58
 
 # Stand-ins for drawing an upgrade's art (the kind of unit it improves).
-_ICON_FOR = {"reactor": Reactor("R"), "column": Separator("C"), "decanter": Decanter("D"), "pump": Pump("P"), "tank": Tank("T")}
+_ICON_FOR = {
+    "reactor": Reactor("R"),
+    "column": Separator("C"),
+    "decanter": Decanter("D"),
+    "pump": Pump("P"),
+    "tank": Tank("T"),
+}
 _DEAL_COLOR = {"DEAL": theme.OK, "PRICEY": theme.ALARM}
 
 
@@ -108,7 +114,9 @@ class StoreScene(Scene):
         cols = self.sell_cols()
         w = (SELL.width - 20 - 8 * (cols - 1)) // cols
         row, col = divmod(j, cols)
-        return pygame.Rect(SELL.x + 10 + col * (w + 8), SELL.y + 30 + row * (MINI_H + 8) - self.sell_scroll, w, MINI_H)
+        return pygame.Rect(
+            SELL.x + 10 + col * (w + 8), SELL.y + 30 + row * (MINI_H + 8) - self.sell_scroll, w, MINI_H
+        )
 
     def sell_view(self) -> pygame.Rect:
         return pygame.Rect(SELL.x + 2, SELL.y + 26, SELL.width - 4, SELL.height - 28)
@@ -182,7 +190,7 @@ class StoreScene(Scene):
     def menu_rect(self) -> pygame.Rect:
         return pygame.Rect(20, H - 52, 140, 42)
 
-    def on_click(self, pos):
+    def on_click(self, pos):  # noqa: C901 - complexity debt, see CONTRIBUTING.md
         if self.picking:
             for k, eq in enumerate(self.run.targets(self.picking)):
                 if self.pick_row(k).collidepoint(pos):
@@ -200,7 +208,11 @@ class StoreScene(Scene):
             if self.lock_rect(i).collidepoint(pos):
                 if not offer.sold:
                     self.run.toggle_lock(offer)
-                    self.say(f"{offer.title} locked: rerolls keep it." if offer.locked else f"{offer.title} unlocked.")
+                    self.say(
+                        f"{offer.title} locked: rerolls keep it."
+                        if offer.locked
+                        else f"{offer.title} unlocked."
+                    )
                 return
             if self.card_rect(i).collidepoint(pos):
                 self.buy(offer)
@@ -290,13 +302,19 @@ class StoreScene(Scene):
         run = self.run
         surface.fill(theme.BACKGROUND)
         pygame.draw.rect(surface, theme.PANEL, (0, 0, W, TOP))
-        widgets.draw_text(surface, self.mid, (14, TOP // 2), f"CONTRACT {run.level} COMPLETE", theme.OK, "midleft")
+        widgets.draw_text(
+            surface, self.mid, (14, TOP // 2), f"CONTRACT {run.level} COMPLETE", theme.OK, "midleft"
+        )
         widgets.draw_text(surface, self.mid, (W - 14, TOP // 2), f"${run.money:,}", theme.WARN, "midright")
         if self.flash:
             text = widgets.fit_text(self.font, self.flash, W - 560)
-            widgets.draw_text(surface, self.font, (W // 2, TOP // 2), text, theme.OK if self.flash_ok else theme.ALARM)
+            widgets.draw_text(
+                surface, self.font, (W // 2, TOP // 2), text, theme.OK if self.flash_ok else theme.ALARM
+            )
         else:
-            widgets.draw_text(surface, self.font, (W - 100, TOP // 2), "EQUIPMENT STORE", theme.TAG_TEXT, "midright")
+            widgets.draw_text(
+                surface, self.font, (W - 100, TOP // 2), "EQUIPMENT STORE", theme.TAG_TEXT, "midright"
+            )
 
         self.draw_payout(surface)
         self.draw_next(surface)
@@ -308,8 +326,12 @@ class StoreScene(Scene):
         can_reroll = run.money >= run.reroll_cost
         locked = any(o.locked for o in run.offers)
         label = f"REROLL  ${run.reroll_cost}" + ("  (KEEPS LOCKED)" if locked else "")
-        widgets.draw_button(surface, self.mid, self.reroll_rect(), label, theme.KEY if can_reroll else theme.KEY_DISABLED)
-        widgets.draw_button(surface, self.mid, self.continue_rect(), "NEXT CONTRACT  [ENTER]", theme.KEY_ACTIVE)
+        widgets.draw_button(
+            surface, self.mid, self.reroll_rect(), label, theme.KEY if can_reroll else theme.KEY_DISABLED
+        )
+        widgets.draw_button(
+            surface, self.mid, self.continue_rect(), "NEXT CONTRACT  [ENTER]", theme.KEY_ACTIVE
+        )
         widgets.draw_button(surface, self.mid, self.menu_rect(), "MENU  [ESC]", theme.KEY)
 
         if self.picking:
@@ -324,7 +346,11 @@ class StoreScene(Scene):
         rows = [
             ("BASE PAY", f"${pay.base:,.0f}", theme.TEXT),
             (f"PURITY BONUS  ({pay.avg_purity:.1%} avg)", f"+${pay.purity_bonus:,.0f}", theme.OK),
-            ("OFF-SPEC, SPILL, STEAM" + (", BOUGHT" if pay.bought_fee else ""), _fee(pay.offspec_fee + pay.spill_fee + pay.steam_fee + pay.bought_fee), theme.ALARM),
+            (
+                "OFF-SPEC, SPILL, STEAM" + (", BOUGHT" if pay.bought_fee else ""),
+                _fee(pay.offspec_fee + pay.spill_fee + pay.steam_fee + pay.bought_fee),
+                theme.ALARM,
+            ),
             ("PAID", f"${pay.total:,}", theme.WARN),
         ]
         for j, (label, value, color) in enumerate(rows):
@@ -341,11 +367,22 @@ class StoreScene(Scene):
         wants = nxt.summary if nxt else self.run.chem.target(self.run.level + 1)
         widgets.draw_text(surface, self.font, (x, y), f"WANTS {wants}", theme.TEXT, "topleft")
         if nxt and len(nxt.orders) > len(self.run.products):
-            widgets.draw_text(surface, self.font, (rect.right - 12, y), "+ NEW PRODUCT OUTLET", theme.WARN, "topright")
+            widgets.draw_text(
+                surface, self.font, (rect.right - 12, y), "+ NEW PRODUCT OUTLET", theme.WARN, "topright"
+            )
         elif nxt and self.run.feed_pending:
-            widgets.draw_text(surface, self.font, (rect.right - 12, y), "SIZING FEED...", theme.MUTED, "topright")
+            widgets.draw_text(
+                surface, self.font, (rect.right - 12, y), "SIZING FEED...", theme.MUTED, "topright"
+            )
         elif nxt and nxt.topped_up():
-            widgets.draw_text(surface, self.font, (rect.right - 12, y), f"FEED {', '.join(nxt.topped_up())}: EXTRA SUPPLIED", theme.TEXT, "topright")
+            widgets.draw_text(
+                surface,
+                self.font,
+                (rect.right - 12, y),
+                f"FEED {', '.join(nxt.topped_up())}: EXTRA SUPPLIED",
+                theme.TEXT,
+                "topright",
+            )
         needed = [o for o in self.run.offers if o.needed and not o.sold]
         if needed:
             cost = sum(o.price for o in needed)
@@ -358,10 +395,26 @@ class StoreScene(Scene):
             pygame.draw.rect(surface, theme.BACKGROUND, icon)
             widgets.draw_icon(surface, self.grant[0], icon.inflate(-6, -6))
             free = "FREE REACTOR + PUMP" if len(self.grant) > 1 else "FREE REACTOR"
-            widgets.draw_text(surface, self.mid, (icon.right + 10, icon.y), f"NEW REACTION - {free}", theme.OK, "topleft")
-            widgets.draw_text(surface, self.font, (icon.right + 10, icon.y + 19), f"{names}  ({widgets.describe(self.grant[0])})", theme.TEXT, "topleft")
+            widgets.draw_text(
+                surface, self.mid, (icon.right + 10, icon.y), f"NEW REACTION - {free}", theme.OK, "topleft"
+            )
+            widgets.draw_text(
+                surface,
+                self.font,
+                (icon.right + 10, icon.y + 19),
+                f"{names}  ({widgets.describe(self.grant[0])})",
+                theme.TEXT,
+                "topleft",
+            )
         else:
-            widgets.draw_text(surface, self.mid, (x, y + 24), "No new reaction: expect more volume, higher purity, dirtier feed.", theme.WARN, "topleft")
+            widgets.draw_text(
+                surface,
+                self.mid,
+                (x, y + 24),
+                "No new reaction: expect more volume, higher purity, dirtier feed.",
+                theme.WARN,
+                "topleft",
+            )
         if nxt:
             self.draw_feeds(surface, nxt, (x, rect.bottom - 20))
 
@@ -370,7 +423,7 @@ class StoreScene(Scene):
         this contract), then the BUY offer if there is one."""
         level = self.run.level + 1
         parts, warn = [], False
-        for s, stock in nxt.feeds.items():
+        for s in nxt.feeds:
             label = s
             if s in nxt.dirty():
                 label += f" ({nxt.dirty()[s]})"
@@ -381,9 +434,18 @@ class StoreScene(Scene):
             parts.append(label)
         text = "FEEDS  " + "   ".join(parts)
         x, y = pos
-        end = widgets.draw_text(surface, self.font, (x, y), text, theme.WARN if warn else theme.TEXT, "topleft")
+        end = widgets.draw_text(
+            surface, self.font, (x, y), text, theme.WARN if warn else theme.TEXT, "topleft"
+        )
         if nxt.bought:
-            widgets.draw_text(surface, self.font, (end.right + 24, y), f"OPTIONAL: BUY {nxt.bought.summary}", theme.OK, "topleft")
+            widgets.draw_text(
+                surface,
+                self.font,
+                (end.right + 24, y),
+                f"OPTIONAL: BUY {nxt.bought.summary}",
+                theme.OK,
+                "topleft",
+            )
 
     # -- cards -------------------------------------------------------------
 
@@ -391,7 +453,12 @@ class StoreScene(Scene):
         rect = self.card_rect(i)
         color = theme.RARITY[offer.rarity]
         hover = rect.collidepoint(self.mouse) and not self.picking and not offer.sold
-        widgets.draw_card_frame(surface, rect, theme.KEY_ACTIVE if offer.locked and not offer.sold else color, hover or offer.locked)
+        widgets.draw_card_frame(
+            surface,
+            rect,
+            theme.KEY_ACTIVE if offer.locked and not offer.sold else color,
+            hover or offer.locked,
+        )
         pad = 10
         inner = rect.width - 2 * pad
 
@@ -411,11 +478,22 @@ class StoreScene(Scene):
         # Type line: kind and rarity, and what the price is like.
         kind = "UPGRADE" if offer.is_upgrade else widgets.KIND_TITLES.get(kind_of(offer.item), "")
         y = art.bottom + 5
-        widgets.draw_text(surface, self.small, (rect.x + pad, y), f"{kind} - {offer.rarity.upper()}", theme.MUTED, "topleft")
+        widgets.draw_text(
+            surface, self.small, (rect.x + pad, y), f"{kind} - {offer.rarity.upper()}", theme.MUTED, "topleft"
+        )
         if offer.deal and not offer.sold:
-            widgets.draw_text(surface, self.small, (rect.right - pad, y), offer.deal, _DEAL_COLOR[offer.deal], "topright")
+            widgets.draw_text(
+                surface, self.small, (rect.right - pad, y), offer.deal, _DEAL_COLOR[offer.deal], "topright"
+            )
         y += 15
-        widgets.draw_text(surface, self.small, (rect.x + pad, y), widgets.fit_text(self.small, self.subtitle(offer), inner), theme.TAG_TEXT, "topleft")
+        widgets.draw_text(
+            surface,
+            self.small,
+            (rect.x + pad, y),
+            widgets.fit_text(self.small, self.subtitle(offer), inner),
+            theme.TAG_TEXT,
+            "topleft",
+        )
         y += 17
 
         # Text box: stats against what you own, or the upgrade's effect.
@@ -447,12 +525,29 @@ class StoreScene(Scene):
         else:
             fill = theme.KEY_ACTIVE if affordable else theme.KEY_DISABLED
             label = f"${offer.price:,}"
-            widgets.draw_button(surface, self.mid, price, label, fill, theme.TEXT if affordable else theme.ALARM)
+            widgets.draw_button(
+                surface, self.mid, price, label, fill, theme.TEXT if affordable else theme.ALARM
+            )
             if offer.sale:
-                was = widgets.draw_text(surface, self.small, (price.right - 6, price.centery), f"${offer.base_price:,}", theme.MUTED, "midright")
-                pygame.draw.line(surface, theme.MUTED, (was.left - 1, was.centery), (was.right + 1, was.centery), 1)
+                was = widgets.draw_text(
+                    surface,
+                    self.small,
+                    (price.right - 6, price.centery),
+                    f"${offer.base_price:,}",
+                    theme.MUTED,
+                    "midright",
+                )
+                pygame.draw.line(
+                    surface, theme.MUTED, (was.left - 1, was.centery), (was.right + 1, was.centery), 1
+                )
             lock = self.lock_rect(i)
-            widgets.draw_button(surface, self.small, lock, "LOCKED" if offer.locked else "LOCK", theme.KEY_ACTIVE if offer.locked else theme.KEY)
+            widgets.draw_button(
+                surface,
+                self.small,
+                lock,
+                "LOCKED" if offer.locked else "LOCK",
+                theme.KEY_ACTIVE if offer.locked else theme.KEY,
+            )
         if offer.sold:
             veil = pygame.Surface(rect.size, pygame.SRCALPHA)
             pygame.draw.rect(veil, (0, 0, 0, 130), veil.get_rect(), border_radius=10)
@@ -478,7 +573,17 @@ class StoreScene(Scene):
         c = (art.right - 26, art.centery)
         s = max(8, art.height // 6)
         pygame.draw.polygon(
-            surface, color, [(c[0], c[1] - 2 * s), (c[0] + 2 * s, c[1]), (c[0] + s // 2, c[1]), (c[0] + s // 2, c[1] + 2 * s), (c[0] - s // 2, c[1] + 2 * s), (c[0] - s // 2, c[1]), (c[0] - 2 * s, c[1])]
+            surface,
+            color,
+            [
+                (c[0], c[1] - 2 * s),
+                (c[0] + 2 * s, c[1]),
+                (c[0] + s // 2, c[1]),
+                (c[0] + s // 2, c[1] + 2 * s),
+                (c[0] - s // 2, c[1] + 2 * s),
+                (c[0] - s // 2, c[1]),
+                (c[0] - 2 * s, c[1]),
+            ],
         )
 
     def draw_stats(self, surface, rect, y, bottom, eq):
@@ -490,8 +595,10 @@ class StoreScene(Scene):
             if y + 22 > bottom:
                 break
             widgets.draw_text(surface, self.small, (rect.x + pad, y), stat.label, theme.MUTED, "topleft")
-            widgets.draw_text(surface, self.small, (rect.right - pad, y), stat.text, theme.VALUE_TEXT, "topright")
-            text, sign = delta_text(stat, best)
+            widgets.draw_text(
+                surface, self.small, (rect.right - pad, y), stat.text, theme.VALUE_TEXT, "topright"
+            )
+            _text, sign = delta_text(stat, best)
             tone = theme.OK if sign > 0 else theme.ALARM if sign < 0 else theme.RARITY[eq.rarity]
             bar = pygame.Rect(rect.x + pad, y + 14, rect.width - 2 * pad, 5)
             widgets.draw_bar(surface, bar, stat.value / stat.scale, tone)
@@ -515,10 +622,19 @@ class StoreScene(Scene):
     def draw_upgrade_body(self, surface, rect, y, bottom, offer):
         pad = 10
         up = offer.item
-        widgets.draw_text(surface, self.font, (rect.x + pad, y), widgets.fit_text(self.font, up.effect, rect.width - 2 * pad), theme.VALUE_TEXT, "topleft")
+        widgets.draw_text(
+            surface,
+            self.font,
+            (rect.x + pad, y),
+            widgets.fit_text(self.font, up.effect, rect.width - 2 * pad),
+            theme.VALUE_TEXT,
+            "topleft",
+        )
         y += 20
         targets = self.run.targets(offer)
-        names = ", ".join(eq.name for eq in targets[:3]) + (f" +{len(targets) - 3}" if len(targets) > 3 else "")
+        names = ", ".join(eq.name for eq in targets[:3]) + (
+            f" +{len(targets) - 3}" if len(targets) > 3 else ""
+        )
         lines = [(f"FITS {len(targets)}: {names or '-'}", theme.TEXT)]
         if targets:
             lines.append((f"{targets[0].name}: {up.preview(targets[0])}", theme.MUTED))
@@ -526,10 +642,17 @@ class StoreScene(Scene):
         for text, color in lines:
             if y + 13 > bottom:
                 break
-            widgets.draw_text(surface, self.small, (rect.x + pad, y), widgets.fit_text(self.small, text, rect.width - 2 * pad), color, "topleft")
+            widgets.draw_text(
+                surface,
+                self.small,
+                (rect.x + pad, y),
+                widgets.fit_text(self.small, text, rect.width - 2 * pad),
+                color,
+                "topleft",
+            )
             y += 14
 
-    def draw_bonus(self, surface):
+    def draw_bonus(self, surface):  # noqa: C901 - complexity debt, see CONTRIBUTING.md
         """The bonus contract card: the last contract again, harder; or how it went."""
         run, rect = self.run, BONUS
         bonus, result = run.bonus, run.bonus_result
@@ -540,7 +663,9 @@ class StoreScene(Scene):
         x, y = rect.x + pad, rect.y + 10
         widgets.draw_text(surface, self.mid, (x, y), "BONUS CONTRACT", color, "topleft")
         y += 20
-        widgets.draw_text(surface, self.small, (x, y), "OPTIONAL - BEFORE THE NEXT ONE", theme.MUTED, "topleft")
+        widgets.draw_text(
+            surface, self.small, (x, y), "OPTIONAL - BEFORE THE NEXT ONE", theme.MUTED, "topleft"
+        )
         y += 20
         if bonus is None:
             msg = "Your plant can't make a harder version of this contract. No bonus this time."
@@ -552,9 +677,17 @@ class StoreScene(Scene):
         lines = [("SAME PLANT, HARDER SPEC:", theme.TEXT, self.font)]
         for k, o in enumerate(bonus.orders):
             old = was.orders[k] if was and k < len(was.orders) else None
-            lines.append((f"{o.species}  {o.quantity_gal:,.0f} GAL AT {o.purity:.0%}+", theme.SPECIES.get(o.species, theme.TEXT), self.font))
+            lines.append(
+                (
+                    f"{o.species}  {o.quantity_gal:,.0f} GAL AT {o.purity:.0%}+",
+                    theme.SPECIES.get(o.species, theme.TEXT),
+                    self.font,
+                )
+            )
             if old:
-                lines.append((f"   WAS {old.quantity_gal:,.0f} GAL AT {old.purity:.0%}+", theme.MUTED, self.small))
+                lines.append(
+                    (f"   WAS {old.quantity_gal:,.0f} GAL AT {old.purity:.0%}+", theme.MUTED, self.small)
+                )
         lines.append(("", theme.TEXT, self.small))
         lines.append(("FEED ALLOWANCE:", theme.TEXT, self.font))
         if run.bonus_pending:
@@ -563,7 +696,9 @@ class StoreScene(Scene):
             for s, st in bonus.feeds.items():
                 old = was.feeds.get(s) if was else None
                 tail = f"  (WAS {old.total():,.0f})" if old is not None else ""
-                lines.append((f"{s}  {st.total():,.0f} GAL{tail}", theme.SPECIES.get(s, theme.TEXT), self.small))
+                lines.append(
+                    (f"{s}  {st.total():,.0f} GAL{tail}", theme.SPECIES.get(s, theme.TEXT), self.small)
+                )
         lines.append(("", theme.TEXT, self.small))
         lines.append((f"PAYS ${bonus.base_pay:,.0f} + PURITY BONUS", theme.OK, self.font))
         lines.append((f"FAIL ({RESTARTS + 1} TRIES): -${bonus.forfeit:,}", theme.ALARM, self.font))
@@ -572,7 +707,9 @@ class StoreScene(Scene):
             if y + font.get_linesize() > bottom:
                 break
             if text:
-                widgets.draw_text(surface, font, (x, y), widgets.fit_text(font, text, rect.width - 2 * pad), tone, "topleft")
+                widgets.draw_text(
+                    surface, font, (x, y), widgets.fit_text(font, text, rect.width - 2 * pad), tone, "topleft"
+                )
             y += font.get_linesize() + 2
         note = "Uses the units you own now (the next contract's free units arrive after it)."
         for line in widgets.wrap(self.small, note, rect.width - 2 * pad):
@@ -598,11 +735,24 @@ class StoreScene(Scene):
         widgets.draw_frame(surface, self.font, SELL, "YOUR UNITS - SELL FOR 50% (CLICK TWICE)")
         inv = self.run.inventory
         if not inv:
-            for k, line in enumerate(widgets.wrap(self.font, "Inventory empty. Units on the plant must go back to the inventory to be sold.", SELL.width - 30)):
+            for k, line in enumerate(
+                widgets.wrap(
+                    self.font,
+                    "Inventory empty. Units on the plant must go back to the inventory to be sold.",
+                    SELL.width - 30,
+                )
+            ):
                 widgets.draw_text(surface, self.font, (SELL.centerx, SELL.y + 60 + 18 * k), line, theme.MUTED)
             return
         if self.max_sell_scroll():
-            widgets.draw_text(surface, self.small, (SELL.right - 10, SELL.y + 10), "wheel to scroll", theme.MUTED, "midright")
+            widgets.draw_text(
+                surface,
+                self.small,
+                (SELL.right - 10, SELL.y + 10),
+                "wheel to scroll",
+                theme.MUTED,
+                "midright",
+            )
         clip = surface.get_clip()
         view = self.sell_view()
         surface.set_clip(view)
@@ -611,9 +761,17 @@ class StoreScene(Scene):
             if r.bottom < view.y or r.y > view.bottom:
                 continue
             armed = eq is self.sell_armed
-            footer = f"SELL ${self.run.sell_price(eq):,}" if not armed else f"CONFIRM ${self.run.sell_price(eq):,}"
+            footer = (
+                f"SELL ${self.run.sell_price(eq):,}" if not armed else f"CONFIRM ${self.run.sell_price(eq):,}"
+            )
             widgets.draw_mini_card(
-                surface, (self.small, self.font), r, eq, hot=r.collidepoint(self.mouse), footer=footer, footer_color=theme.ALARM if armed else theme.WARN
+                surface,
+                (self.small, self.font),
+                r,
+                eq,
+                hot=r.collidepoint(self.mouse),
+                footer=footer,
+                footer_color=theme.ALARM if armed else theme.WARN,
             )
             if armed:
                 pygame.draw.rect(surface, theme.ALARM, r, 2, border_radius=7)
@@ -628,7 +786,14 @@ class StoreScene(Scene):
         color = theme.RARITY[offer.rarity]
         pygame.draw.rect(surface, theme.PANEL, box)
         pygame.draw.rect(surface, color, box, 2)
-        widgets.draw_text(surface, self.mid, (box.x + 14, box.y + 16), f"APPLY {offer.title.upper()} (${offer.price:,}) TO:", color, "midleft")
+        widgets.draw_text(
+            surface,
+            self.mid,
+            (box.x + 14, box.y + 16),
+            f"APPLY {offer.title.upper()} (${offer.price:,}) TO:",
+            color,
+            "midleft",
+        )
         for k, eq in enumerate(self.run.targets(offer)):
             row = self.pick_row(k)
             hot = row.collidepoint(self.mouse)
@@ -637,10 +802,37 @@ class StoreScene(Scene):
             icon = pygame.Rect(row.x + 6, row.y + 5, row.height - 10, row.height - 10)
             pygame.draw.rect(surface, theme.BACKGROUND, icon)
             widgets.draw_icon(surface, eq, icon.inflate(-6, -6))
-            where = "ON PLANT" if eq in self.run.net.equipment else "FREE, ARRIVING" if eq in self.run.grant else "IN INVENTORY"
+            where = (
+                "ON PLANT"
+                if eq in self.run.net.equipment
+                else "FREE, ARRIVING"
+                if eq in self.run.grant
+                else "IN INVENTORY"
+            )
             compact = row.height < 46
             ups = f"  +{len(eq.upgrades)} UPGRADED" if eq.upgrades else ""
-            widgets.draw_text(surface, self.mid, (icon.right + 10, row.y + (4 if compact else 8)), f"{eq.name}  {archetype_of(eq).title}{ups}", theme.TAG_TEXT, "topleft")
-            widgets.draw_text(surface, self.font, (icon.right + 10, row.y + (20 if compact else 28)), where, theme.MUTED, "topleft")
-            widgets.draw_text(surface, self.font, (row.right - 12, row.centery), offer.item.preview(eq), theme.VALUE_TEXT, "midright")
+            widgets.draw_text(
+                surface,
+                self.mid,
+                (icon.right + 10, row.y + (4 if compact else 8)),
+                f"{eq.name}  {archetype_of(eq).title}{ups}",
+                theme.TAG_TEXT,
+                "topleft",
+            )
+            widgets.draw_text(
+                surface,
+                self.font,
+                (icon.right + 10, row.y + (20 if compact else 28)),
+                where,
+                theme.MUTED,
+                "topleft",
+            )
+            widgets.draw_text(
+                surface,
+                self.font,
+                (row.right - 12, row.centery),
+                offer.item.preview(eq),
+                theme.VALUE_TEXT,
+                "midright",
+            )
         widgets.draw_button(surface, self.font, self.cancel_rect(), "CANCEL [ESC]", theme.KEY)

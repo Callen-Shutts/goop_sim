@@ -1,8 +1,20 @@
+import itertools
 import math
 
 import pygame
 
-from goop_sim.sim.equipment import Decanter, Equipment, Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import (
+    Decanter,
+    Equipment,
+    Feed,
+    Mixer,
+    Outlet,
+    Pump,
+    Reactor,
+    Separator,
+    Splitter,
+    Tank,
+)
 from goop_sim.sim.network import Pipe, Port
 
 PORT_RADIUS = 6
@@ -156,7 +168,7 @@ def _channel(upper, lower, x_lo: int, x_hi: int, obstacles) -> int | None:
 def _segments(points):
     """Split into (vertical, horizontal) lists of (fixed coord, lo, hi)."""
     vert, horiz = [], []
-    for (ax, ay), (bx, by) in zip(points, points[1:]):
+    for (ax, ay), (bx, by) in itertools.pairwise(points):
         if ax == bx and ay != by:
             vert.append((ax, min(ay, by), max(ay, by)))
         elif ay == by and ax != bx:
@@ -166,7 +178,11 @@ def _segments(points):
 
 def _overlap(segs, taken) -> bool:
     """Any segment collinear-ish with a taken one (within a pipe width) and sharing length."""
-    return any(abs(c - tc) < LANE - 1 and min(hi, thi) - max(lo, tlo) > 2 for c, lo, hi in segs for tc, tlo, thi in taken)
+    return any(
+        abs(c - tc) < LANE - 1 and min(hi, thi) - max(lo, tlo) > 2
+        for c, lo, hi in segs
+        for tc, tlo, thi in taken
+    )
 
 
 def lay_out_pipes(pipes: list[Pipe], max_lanes: int = 8, obstacles=()) -> dict[Pipe, list[tuple[int, int]]]:
@@ -206,19 +222,23 @@ def route_pipes(pipes: list[Pipe], obstacles=()) -> dict[Pipe, tuple[list, list]
     base = lay_out_pipes(pipes, obstacles=obstacles)
     verticals = []
     for pipe, pts in base.items():
-        for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+        for (x1, y1), (x2, y2) in itertools.pairwise(pts):
             if x1 == x2 and y1 != y2:
                 verticals.append((pipe, x1, min(y1, y2), max(y1, y2)))
     routes = {}
     for pipe, pts in base.items():
         path, hops = [pts[0]], []
-        for a, b in zip(pts, pts[1:]):
+        for a, b in itertools.pairwise(pts):
             if a[1] == b[1] and a[0] != b[0]:
                 y = a[1]
                 lo, hi = sorted((a[0], b[0]))
                 d = 1 if b[0] > a[0] else -1
                 xs = sorted(
-                    {x for other, x, y0, y1 in verticals if other is not pipe and lo + HOP_RADIUS < x < hi - HOP_RADIUS and y0 < y < y1},
+                    {
+                        x
+                        for other, x, y0, y1 in verticals
+                        if other is not pipe and lo + HOP_RADIUS < x < hi - HOP_RADIUS and y0 < y < y1
+                    },
                     reverse=d < 0,
                 )
                 last = None

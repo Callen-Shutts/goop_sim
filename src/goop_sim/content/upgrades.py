@@ -24,16 +24,50 @@ class UpgradeType:
 
 
 TYPES = [
-    UpgradeType("upgrade.catalyst", "Catalyst refresh", "Raise one reactor's conversion.", ("reactor",), (0.06, 0.10, 0.15), (220, 320, 460)),
     UpgradeType(
-        "upgrade.suppressor", "Side-reaction suppressor", "Stop one reactor making waste.", ("reactor",), (0.0, 0.0, 0.05), (0, 300, 420), "uncommon"
+        "upgrade.catalyst",
+        "Catalyst refresh",
+        "Raise one reactor's conversion.",
+        ("reactor",),
+        (0.06, 0.10, 0.15),
+        (220, 320, 460),
     ),
-    UpgradeType("upgrade.retray", "Re-tray", "Add stages to one column.", ("column",), (5, 9, 15), (200, 300, 430)),
-    UpgradeType("upgrade.impeller", "Bigger impeller", "Raise one pump's top speed.", ("pump",), (1.25, 1.4, 1.6), (150, 220, 320)),
     UpgradeType(
-        "upgrade.debottleneck", "Debottleneck", "Raise one reactor's, column's or decanter's rated flow.", ("reactor", "column", "decanter"), (1.3, 1.5, 1.8), (200, 300, 430)
+        "upgrade.suppressor",
+        "Side-reaction suppressor",
+        "Stop one reactor making waste.",
+        ("reactor",),
+        (0.0, 0.0, 0.05),
+        (0, 300, 420),
+        "uncommon",
     ),
-    UpgradeType("upgrade.extension", "Tank extension", "Make one tank bigger.", ("tank",), (1.5, 2.0, 2.5), (120, 180, 260)),
+    UpgradeType(
+        "upgrade.retray", "Re-tray", "Add stages to one column.", ("column",), (5, 9, 15), (200, 300, 430)
+    ),
+    UpgradeType(
+        "upgrade.impeller",
+        "Bigger impeller",
+        "Raise one pump's top speed.",
+        ("pump",),
+        (1.25, 1.4, 1.6),
+        (150, 220, 320),
+    ),
+    UpgradeType(
+        "upgrade.debottleneck",
+        "Debottleneck",
+        "Raise one reactor's, column's or decanter's rated flow.",
+        ("reactor", "column", "decanter"),
+        (1.3, 1.5, 1.8),
+        (200, 300, 430),
+    ),
+    UpgradeType(
+        "upgrade.extension",
+        "Tank extension",
+        "Make one tank bigger.",
+        ("tank",),
+        (1.5, 2.0, 2.5),
+        (120, 180, 260),
+    ),
 ]
 UPGRADE_TYPES = {t.key: t for t in TYPES}
 
@@ -100,7 +134,11 @@ class Upgrade:
         if k == "upgrade.catalyst":
             return f"CONVERSION {eq.conversion:.0%} -> {min(MAX_CONVERSION, eq.conversion + s):.0%}"
         if k == "upgrade.suppressor":
-            extra = f", CONVERSION {eq.conversion:.0%} -> {min(MAX_CONVERSION, eq.conversion + s):.0%}" if s else ""
+            extra = (
+                f", CONVERSION {eq.conversion:.0%} -> {min(MAX_CONVERSION, eq.conversion + s):.0%}"
+                if s
+                else ""
+            )
             return f"SIDE {eq.side.label} -> NONE{extra}"
         if k == "upgrade.retray":
             return f"STAGES {eq.stages:.0f} -> {eq.stages + s:.0f}"
@@ -138,7 +176,9 @@ def _round10(x: float) -> float:
     return round(x / 10) * 10
 
 
-def roll_upgrade(rng: random.Random, level: int, owned: list[Equipment], floor: str = "common") -> Upgrade | None:
+def roll_upgrade(
+    rng: random.Random, level: int, owned: list[Equipment], floor: str = "common"
+) -> Upgrade | None:
     """An upgrade that fits at least one owned unit, or None if nothing owned can be upgraded."""
     rarity = roll_rarity(rng, level, floor)
     options = []

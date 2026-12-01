@@ -29,7 +29,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--new", action="store_true", help="skip the title screen and start a new random run")
     parser.add_argument("--windowed", action="store_true", help="start in a window instead of fullscreen")
     parser.add_argument("--version", action="version", version=version.describe())
-    parser.add_argument("--smoke-test", action="store_true", help=argparse.SUPPRESS)  # used by tools/release.py
+    parser.add_argument(
+        "--smoke-test", action="store_true", help=argparse.SUPPRESS
+    )  # used by tools/release.py
     args = parser.parse_args(argv)
 
     if args.smoke_test:

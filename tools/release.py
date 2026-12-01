@@ -60,7 +60,7 @@ def git(*args: str) -> str:
 
 
 def git_ok(*args: str) -> bool:
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True).returncode == 0
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, check=False).returncode == 0
 
 
 def project_version() -> str:
@@ -92,13 +92,17 @@ def check_version(version: str, channel: str) -> None:
     """A staged build's version must be well formed and match its channel."""
     match = VERSION_RE.match(version)
     if not match:
-        raise ReleaseError(f"pyproject.toml version {version!r} should look like 0.2.0, 0.2.0a1, 0.2.0b1 or 0.2.0rc1")
+        raise ReleaseError(
+            f"pyproject.toml version {version!r} should look like 0.2.0, 0.2.0a1, 0.2.0b1 or 0.2.0rc1"
+        )
     if channel == "dev":
         return
     implied = CHANNEL_OF_SUFFIX[match.group(1)]
     if implied != channel:
-        raise ReleaseError(f"version {version} is for the {implied} channel, not {channel}. Set the version in "
-                           f"pyproject.toml first (e.g. {example_version(version, channel)}) and commit it.")
+        raise ReleaseError(
+            f"version {version} is for the {implied} channel, not {channel}. Set the version in "
+            f"pyproject.toml first (e.g. {example_version(version, channel)}) and commit it."
+        )
 
 
 def example_version(version: str, channel: str) -> str:
@@ -109,27 +113,38 @@ def example_version(version: str, channel: str) -> str:
 def check_tag(version: str, channel: str, sha: str) -> None:
     """A staged version can only ever be released from one commit."""
     tag = f"v{version}"
-    if channel != "dev" and git_ok("rev-parse", "-q", "--verify", f"refs/tags/{tag}"):
-        if git("rev-list", "-n", "1", tag) != sha:
-            raise ReleaseError(f"{tag} was already released from another commit. Bump the version in "
-                               f"pyproject.toml (e.g. the next a/b/rc number) and commit it.")
+    released = channel != "dev" and git_ok("rev-parse", "-q", "--verify", f"refs/tags/{tag}")
+    if released and git("rev-list", "-n", "1", tag) != sha:
+        raise ReleaseError(
+            f"{tag} was already released from another commit. Bump the version in "
+            f"pyproject.toml (e.g. the next a/b/rc number) and commit it."
+        )
 
 
 def note_uncommitted(sha: str) -> None:
     """Say so when the checkout has changes the build won't include."""
     if sha != git("rev-parse", "HEAD"):
         return
-    changed = [line for line in git("status", "--porcelain", "--untracked-files=no").splitlines() if line.strip()]
+    changed = [
+        line for line in git("status", "--porcelain", "--untracked-files=no").splitlines() if line.strip()
+    ]
     if changed:
-        print(f"Note: {len(changed)} changed file(s) in the checkout are not committed, so they are not in "
-              f"this build. It builds commit {sha[:7]} only.")
+        print(
+            f"Note: {len(changed)} changed file(s) in the checkout are not committed, so they are not in "
+            f"this build. It builds commit {sha[:7]} only."
+        )
 
 
 def remove_worktree() -> None:
     if WORKTREE.exists():
-        subprocess.run(["git", "worktree", "remove", "--force", str(WORKTREE)], cwd=ROOT, capture_output=True)
+        subprocess.run(
+            ["git", "worktree", "remove", "--force", str(WORKTREE)],
+            cwd=ROOT,
+            capture_output=True,
+            check=False,
+        )
         shutil.rmtree(WORKTREE, ignore_errors=True)
-    subprocess.run(["git", "worktree", "prune"], cwd=ROOT, capture_output=True)
+    subprocess.run(["git", "worktree", "prune"], cwd=ROOT, capture_output=True, check=False)
 
 
 def make_worktree(sha: str) -> Path:
@@ -137,8 +152,13 @@ def make_worktree(sha: str) -> Path:
     step(f"Checking out {sha[:7]} in a clean worktree")
     remove_worktree()  # left over from a build that was killed
     WORKTREE.parent.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(["git", "worktree", "add", "--detach", str(WORKTREE), sha],
-                            cwd=ROOT, capture_output=True, text=True)
+    result = subprocess.run(
+        ["git", "worktree", "add", "--detach", str(WORKTREE), sha],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if result.returncode != 0:
         raise ReleaseError(f"couldn't create the build worktree:\n{result.stderr.strip()}")
     return WORKTREE
@@ -146,7 +166,9 @@ def make_worktree(sha: str) -> Path:
 
 def run_tests(src_root: Path) -> None:
     step("Running the tests (beatability included, about two minutes)")
-    result = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=src_root)
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"], cwd=src_root, check=False
+    )
     if result.returncode != 0:
         raise ReleaseError("tests failed; not building")
 
@@ -164,29 +186,40 @@ def pyinstaller(onefile: bool, src_root: Path) -> Path:
     try:
         import PyInstaller  # noqa: F401
     except ImportError:
-        raise ReleaseError("PyInstaller isn't installed: .venv\\Scripts\\python -m pip install -e .[build]") from None
+        raise ReleaseError("PyInstaller isn't installed: uv sync --extra build") from None
     step("Building with PyInstaller")
     bundle = BUNDLE_PARENT / APP
     shutil.rmtree(bundle, ignore_errors=True)
     distpath = WORK / "onefile" if onefile else BUNDLE_PARENT
     src = src_root / "src"
     cmd = [
-        sys.executable, "-m", "PyInstaller",
-        "--noconfirm", "--clean", "--log-level", "WARN",
-        "--name", APP,
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--noconfirm",
+        "--clean",
+        "--log-level",
+        "WARN",
+        "--name",
+        APP,
         "--windowed",  # no console window
         "--onefile" if onefile else "--onedir",
-        "--paths", str(src),
-        "--collect-submodules", "goop_sim",  # saves are pickles: every class must be importable
-        "--workpath", str(WORK),
-        "--specpath", str(WORK),
-        "--distpath", str(distpath),
+        "--paths",
+        str(src),
+        "--collect-submodules",
+        "goop_sim",  # saves are pickles: every class must be importable
+        "--workpath",
+        str(WORK),
+        "--specpath",
+        str(WORK),
+        "--distpath",
+        str(distpath),
         str(src / "goop_sim" / "__main__.py"),
     ]
     assets = src_root / "assets"
     if assets.is_dir() and any(p.is_file() for p in assets.rglob("*")):
         cmd[-1:-1] = ["--add-data", f"{assets}{os.pathsep}assets"]
-    if subprocess.run(cmd, cwd=src_root).returncode != 0:
+    if subprocess.run(cmd, cwd=src_root, check=False).returncode != 0:
         raise ReleaseError("PyInstaller failed")
     if onefile:
         bundle.mkdir(parents=True)
@@ -200,12 +233,20 @@ def check_bundle_source(src_root: Path) -> None:
     in editable mode, which puts the checkout's own src/ on sys.path too."""
     _pyz, entries = ast.literal_eval((WORK / APP / "PYZ-00.toc").read_text(encoding="utf-8"))
     src = (src_root / "src").resolve()
-    ours = [(name, Path(path)) for name, path, _kind in entries if name == "goop_sim" or name.startswith("goop_sim.")]
+    ours = [
+        (name, Path(path))
+        for name, path, _kind in entries
+        if name == "goop_sim" or name.startswith("goop_sim.")
+    ]
     if "goop_sim._build_info" not in {name for name, _ in ours}:
-        raise ReleaseError("the bundle has no goop_sim._build_info, so it wasn't built from the stamped worktree")
+        raise ReleaseError(
+            "the bundle has no goop_sim._build_info, so it wasn't built from the stamped worktree"
+        )
     stray = [f"{name} <- {path}" for name, path in ours if not path.resolve().is_relative_to(src)]
     if stray:
-        raise ReleaseError("these modules were bundled from outside the build worktree:\n  " + "\n  ".join(stray))
+        raise ReleaseError(
+            "these modules were bundled from outside the build worktree:\n  " + "\n  ".join(stray)
+        )
 
 
 def executable(bundle: Path) -> Path:
@@ -219,10 +260,14 @@ def smoke_test(bundle: Path) -> None:
     log.unlink(missing_ok=True)
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", GOOP_SMOKE_LOG=str(log))
     try:
-        result = subprocess.run([str(executable(bundle)), "--smoke-test"], env=env, timeout=SMOKE_TIMEOUT)
+        result = subprocess.run(
+            [str(executable(bundle)), "--smoke-test"], env=env, timeout=SMOKE_TIMEOUT, check=False
+        )
     except subprocess.TimeoutExpired:
-        raise ReleaseError(f"the built game didn't finish its smoke test in {SMOKE_TIMEOUT}s (an error dialog "
-                           "may be open; run the exe with --smoke-test by hand to see it)") from None
+        raise ReleaseError(
+            f"the built game didn't finish its smoke test in {SMOKE_TIMEOUT}s (an error dialog "
+            "may be open; run the exe with --smoke-test by hand to see it)"
+        ) from None
     if result.returncode != 0:
         detail = log.read_text(encoding="utf-8") if log.exists() else "(no smoke log was written)"
         raise ReleaseError(f"the built game failed its smoke test (exit {result.returncode}):\n{detail}")
@@ -260,13 +305,17 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def package(bundle: Path, src_root: Path, name: str, version: str, channel: str, sha: str, built: str) -> Path:
+def package(
+    bundle: Path, src_root: Path, name: str, version: str, channel: str, sha: str, built: str
+) -> Path:
     step("Packaging")
     template = src_root / "packaging" / "README-PLAYTEST.txt"
     readme = Template(template.read_text(encoding="utf-8")).safe_substitute(
-        version=version, channel=channel, commit=sha[:7], built=built)
-    (bundle / "README-PLAYTEST.txt").write_text(readme.replace("\n", "\r\n") if sys.platform == "win32" else readme,
-                                                encoding="utf-8", newline="")
+        version=version, channel=channel, commit=sha[:7], built=built
+    )
+    (bundle / "README-PLAYTEST.txt").write_text(
+        readme.replace("\n", "\r\n") if sys.platform == "win32" else readme, encoding="utf-8", newline=""
+    )
     OUT.mkdir(parents=True, exist_ok=True)
     zip_path = OUT / f"{name}.zip"
     zip_path.unlink(missing_ok=True)
@@ -274,7 +323,8 @@ def package(bundle: Path, src_root: Path, name: str, version: str, channel: str,
     digest = sha256(zip_path)
     (OUT / f"{name}.sha256").write_text(f"{digest}  {zip_path.name}\n", encoding="utf-8")
     (OUT / f"{name}-notes.md").write_text(
-        release_notes(name, version, channel, sha, built, digest), encoding="utf-8")
+        release_notes(name, version, channel, sha, built, digest), encoding="utf-8"
+    )
     return zip_path
 
 
@@ -292,8 +342,10 @@ def release_assets(version: str, out: Path = OUT) -> tuple[Path, Path, Path]:
     zip_path, sha_path, notes = out / f"{name}.zip", out / f"{name}.sha256", out / f"{name}-notes.md"
     missing = [p.name for p in (zip_path, sha_path, notes) if not p.exists()]
     if missing:
-        raise ReleaseError(f"no finished build of {version} in {out} (missing {', '.join(missing)}). Build it "
-                           f"first: tools\\release.py --channel {channel_of(version)} --tag")
+        raise ReleaseError(
+            f"no finished build of {version} in {out} (missing {', '.join(missing)}). Build it "
+            f"first: tools\\release.py --channel {channel_of(version)} --tag"
+        )
     if sha256(zip_path) != sha_path.read_text(encoding="utf-8").split()[0]:
         raise ReleaseError(f"{zip_path.name} doesn't match its .sha256; rebuild it")
     if PLACEHOLDER in notes.read_text(encoding="utf-8"):
@@ -306,8 +358,19 @@ def github_commands(version: str, zip_path: Path, sha_path: Path, notes: Path) -
     channel = channel_of(version)
     tag = f"v{version}"
     title = f"Goop Sim {version}" + ("" if channel == "release" else f" ({channel})")
-    create = ["gh", "release", "create", tag, str(zip_path), str(sha_path),
-              "--verify-tag", "--title", title, "--notes-file", str(notes)]
+    create = [
+        "gh",
+        "release",
+        "create",
+        tag,
+        str(zip_path),
+        str(sha_path),
+        "--verify-tag",
+        "--title",
+        title,
+        "--notes-file",
+        str(notes),
+    ]
     if channel != "release":
         create.append("--prerelease")
     return [["git", "push", "origin", f"refs/tags/{tag}"], create]
@@ -318,7 +381,9 @@ def publish(version: str, dry_run: bool) -> None:
     so they can't get here."""
     tag = f"v{version}"
     if not git_ok("rev-parse", "-q", "--verify", f"refs/tags/{tag}"):
-        raise ReleaseError(f"{tag} isn't tagged here. Build it with --channel {channel_of(version)} --tag first.")
+        raise ReleaseError(
+            f"{tag} isn't tagged here. Build it with --channel {channel_of(version)} --tag first."
+        )
     commands = github_commands(version, *release_assets(version))
     if dry_run:
         step(f"Would publish {tag} (dry run, nothing sent)")
@@ -326,30 +391,47 @@ def publish(version: str, dry_run: bool) -> None:
             print("  " + subprocess.list2cmdline(cmd))
         return
     if not shutil.which("gh"):
-        raise ReleaseError("publishing needs the GitHub CLI. Install it (winget install --id GitHub.cli), "
-                           "open a new terminal, and sign in with: gh auth login")
-    if subprocess.run(["gh", "auth", "status"], cwd=ROOT, capture_output=True).returncode != 0:
+        raise ReleaseError(
+            "publishing needs the GitHub CLI. Install it (winget install --id GitHub.cli), "
+            "open a new terminal, and sign in with: gh auth login"
+        )
+    if subprocess.run(["gh", "auth", "status"], cwd=ROOT, capture_output=True, check=False).returncode != 0:
         raise ReleaseError("the GitHub CLI isn't signed in: gh auth login")
-    if subprocess.run(["gh", "release", "view", tag], cwd=ROOT, capture_output=True).returncode == 0:
+    if (
+        subprocess.run(["gh", "release", "view", tag], cwd=ROOT, capture_output=True, check=False).returncode
+        == 0
+    ):
         raise ReleaseError(f"GitHub already has a release {tag}")
     for cmd in commands:
         step(subprocess.list2cmdline(cmd[:4]))
-        if subprocess.run(cmd, cwd=ROOT).returncode != 0:
+        if subprocess.run(cmd, cwd=ROOT, check=False).returncode != 0:
             raise ReleaseError(f"{cmd[0]} failed; nothing after it was run")
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--channel", choices=CHANNELS, default="dev")
     parser.add_argument("--ref", default="HEAD", help="the commit, branch or tag to build (default HEAD)")
-    parser.add_argument("--onefile", action="store_true",
-                        help="a single GoopSim.exe (slower to start, more antivirus false alarms) instead of a folder")
+    parser.add_argument(
+        "--onefile",
+        action="store_true",
+        help="a single GoopSim.exe (slower to start, more antivirus false alarms) instead of a folder",
+    )
     parser.add_argument("--skip-tests", action="store_true", help="dev builds only")
-    parser.add_argument("--tag", action="store_true", help="after a staged build succeeds, tag the commit v<version>")
-    parser.add_argument("--github", metavar="VERSION",
-                        help="don't build: push tag v<VERSION> and make its GitHub (pre-)release from the finished "
-                             "build in dist/releases (fill in its notes first)")
-    parser.add_argument("--dry-run", action="store_true", help="with --github: check everything, print the commands")
+    parser.add_argument(
+        "--tag", action="store_true", help="after a staged build succeeds, tag the commit v<version>"
+    )
+    parser.add_argument(
+        "--github",
+        metavar="VERSION",
+        help="don't build: push tag v<VERSION> and make its GitHub (pre-)release from the finished "
+        "build in dist/releases (fill in its notes first)",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="with --github: check everything, print the commands"
+    )
     args = parser.parse_args(argv)
 
     if args.github:
@@ -403,8 +485,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nBuilt {zip_path.relative_to(ROOT)} ({size:.1f} MB) from commit {short}")
     print(f"Notes: {(OUT / (name + '-notes.md')).relative_to(ROOT)}  (fill in 'What to try' before sharing)")
     if args.tag:
-        print(f"Tagged v{version} locally. After filling in the notes, publish with:  "
-              f"tools\\release.py --github {version}")
+        print(
+            f"Tagged v{version} locally. After filling in the notes, publish with:  "
+            f"tools\\release.py --github {version}"
+        )
     elif args.channel != "dev":
         print("Not tagged (pass --tag to tag the commit).")
     return 0

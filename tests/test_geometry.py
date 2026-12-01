@@ -1,3 +1,5 @@
+import itertools
+
 import pytest
 
 from goop_sim.sim.equipment import Mixer, Outlet, Pump
@@ -22,7 +24,7 @@ def test_horizontal_run_jumps_over_crossing_vertical():
     tall = net.connect(Port(c, "out"), Port(d, "in"))
     routes = route_pipes(net.pipes)
 
-    path, hops = routes[flat]
+    _path, hops = routes[flat]
     assert len(hops) == 1
     xs = [p[0] for p in hops[0]]
     assert min(xs) == pytest.approx(410 - HOP_RADIUS) and max(xs) == pytest.approx(410 + HOP_RADIUS)
@@ -40,7 +42,11 @@ def test_parallel_pipes_get_separate_lanes():
     p1 = net.connect(Port(a, "out"), Port(b, "in"))
     p2 = net.connect(Port(c, "out"), Port(d, "in"))
     routes = route_pipes(net.pipes)
-    leg = lambda pipe: next(x1 for (x1, y1), (x2, y2) in zip(routes[pipe][0], routes[pipe][0][1:]) if x1 == x2 and y1 != y2)
+
+    def leg(pipe):
+        """x of the pipe's first vertical leg."""
+        return next(x1 for (x1, y1), (x2, y2) in itertools.pairwise(routes[pipe][0]) if x1 == x2 and y1 != y2)
+
     assert abs(leg(p1) - leg(p2)) >= LANE
 
 
@@ -113,5 +119,5 @@ def test_recycle_back_up_a_row_rises_through_the_gap():
     loop = net.connect(Port(low2, "out"), Port(r1, "in"))
     pts = pipe_points(loop, 0, net.equipment)
     assert max(y for _x, y in pts) <= rect_of(low2).centery  # never dips under its own row
-    run = [ya for (xa, ya), (xb, yb) in zip(pts, pts[1:]) if ya == yb and abs(xa - xb) > 100]
+    run = [ya for (xa, ya), (xb, yb) in itertools.pairwise(pts) if ya == yb and abs(xa - xb) > 100]
     assert run and rect_of(r1).bottom < run[0] < rect_of(low1).top

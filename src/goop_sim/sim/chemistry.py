@@ -52,8 +52,8 @@ def parse(spec: str) -> Reaction:
 
     def terms(text):
         out = {}
-        for term in text.split("+"):
-            term = term.strip()
+        for raw in text.split("+"):
+            term = raw.strip()
             coef = float(term[:-1]) if len(term) > 1 else 1.0
             out[term[-1]] = coef
         return out
@@ -151,7 +151,7 @@ class Chemistry:
 
     @property
     def all_species(self) -> list[str]:
-        return self.species + [self.waste]
+        return [*self.species, self.waste]
 
     def target(self, level: int) -> str:
         """Species a contract at `level` asks for. Past the end of the chain it stays on the last one."""
@@ -193,7 +193,7 @@ def generate_chemistry(rng: random.Random) -> Chemistry:
     coefficients are random (1-3).
     """
     initial = ["A", "B"] if rng.random() < TWO_FEED_CHANCE else ["A"]
-    raws = {s: 1 for s in initial}
+    raws = dict.fromkeys(initial, 1)
     products = list(LETTERS[len(initial) : len(initial) + CHAIN_LENGTH])
     late = rng.randint(1, CHAIN_LENGTH - 1) if rng.random() < LATE_RAW_CHANCE else None
 
@@ -218,7 +218,9 @@ def generate_chemistry(rng: random.Random) -> Chemistry:
                     reactants[rng.choice([s for s in known if s != anchor])] = rng.choice(COEFFICIENTS)
             if all(set(reactants) != set(r.reactants) for r in chain):
                 break  # each reaction uses a different set of species
-        g = math.gcd(*reactants.values()) if len(reactants) > 1 else 1  # 2A + 2B -> 2C as A + B -> 2C; 2C -> 2D stays
+        g = (
+            math.gcd(*reactants.values()) if len(reactants) > 1 else 1
+        )  # 2A + 2B -> 2C as A + B -> 2C; 2C -> 2D stays
         reactants = {sp: c // g for sp, c in sorted(reactants.items())}
         chain.append(conserving(reactants, product))
         if i == late:
@@ -242,7 +244,12 @@ def generate_properties(rng: random.Random, chem: Chemistry) -> Properties:
     phase (decant it).
     """
     species = chem.all_species
-    phase = {s: AQUEOUS if rng.random() < (WASTE_AQUEOUS_CHANCE if s == chem.waste else AQUEOUS_CHANCE) else ORGANIC for s in species}
+    phase = {
+        s: AQUEOUS
+        if rng.random() < (WASTE_AQUEOUS_CHANCE if s == chem.waste else AQUEOUS_CHANCE)
+        else ORGANIC
+        for s in species
+    }
     ladder = list(species)
     rng.shuffle(ladder)
     alpha = [rng.choices(ALPHAS, weights=ALPHA_WEIGHTS)[0] for _ in range(len(ladder) - 1)]

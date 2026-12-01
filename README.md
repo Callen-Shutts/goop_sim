@@ -38,11 +38,14 @@ off-spec and spills), spend it in the store (three offers: something for the nex
 
 ## Setup
 
+Install [uv](https://docs.astral.sh/uv/), then:
+
 ```
-python -m venv .venv
-.venv\Scripts\activate
-pip install -e ".[dev]"
+uv sync
 ```
+
+That makes `.venv` on Python 3.11 with the game and the locked dev tools. `CONTRIBUTING.md` has
+the checks and the rules for changes.
 
 ## Run
 
@@ -59,7 +62,7 @@ pytest
 ## Playtest builds
 
 ```
-pip install -e ".[build]"
+uv sync --extra build
 python tools/release.py                      # dev build -> dist/releases/*.zip
 python tools/release.py --channel alpha --tag
 ```

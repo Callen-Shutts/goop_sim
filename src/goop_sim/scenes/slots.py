@@ -123,11 +123,25 @@ class SlotList:
             usable = self.mode == "save" or info.ok
             armed = self.armed == (label.lower(), slot)
             fill = theme.KEY_DANGER if armed else theme.KEY_ACTIVE if usable else theme.KEY_DISABLED
-            widgets.draw_button(surface, mid, act, label + ("?" if armed else ""), fill, theme.TEXT if usable else theme.MUTED)
+            widgets.draw_button(
+                surface, mid, act, label + ("?" if armed else ""), fill, theme.TEXT if usable else theme.MUTED
+            )
             if self.mode == "load" and info.status != "empty":
                 dele = self.delete_rect(row)
                 armed = self.armed == ("delete", slot)
-                widgets.draw_button(surface, font, dele, "DELETE?" if armed else "DELETE", theme.KEY_DANGER if armed else theme.KEY)
+                widgets.draw_button(
+                    surface,
+                    font,
+                    dele,
+                    "DELETE?" if armed else "DELETE",
+                    theme.KEY_DANGER if armed else theme.KEY,
+                )
         if self.message:
             x, y = top_left
-            widgets.draw_text(surface, font, (x + ROW_W // 2, y + self.height() + 18), self.message, theme.OK if self.message_ok else theme.WARN)
+            widgets.draw_text(
+                surface,
+                font,
+                (x + ROW_W // 2, y + self.height() + 18),
+                self.message,
+                theme.OK if self.message_ok else theme.WARN,
+            )

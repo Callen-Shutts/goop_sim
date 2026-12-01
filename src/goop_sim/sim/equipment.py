@@ -212,7 +212,7 @@ class Reactor(Equipment):
         if self.side:
             self.side.apply(stream, self.side_conversion)
 
-    def steady_out(self, inflow: Stream, gpm: float = 0.0) -> Stream:
+    def steady_out(self, inflow: Stream, gpm: float = 0.0) -> Stream:  # noqa: C901 - complexity debt, see CONTRIBUTING.md
         """What leaves per unit of `inflow` once `run` has settled at a steady flow.
 
         In the vessel the reactions act on the content (= the outlet composition), not on what
@@ -264,7 +264,11 @@ class Reactor(Equipment):
                 for sp, c in main.reactants.items():
                     k = a * q / (c * (flow_out + a * q))
                     alpha, beta = k * inflow.get(sp, 0.0), k * nu_s.get(sp, 0.0)
-                    rr = (alpha + beta * gamma) / (1 - beta * delta) if abs(1 - beta * delta) > 1e-12 else alpha
+                    rr = (
+                        (alpha + beta * gamma) / (1 - beta * delta)
+                        if abs(1 - beta * delta) > 1e-12
+                        else alpha
+                    )
                     ss = gamma + delta * rr
                     if ss < 0:
                         rr, ss = alpha, 0.0
@@ -275,7 +279,10 @@ class Reactor(Equipment):
                 r, s_ext = best
             else:
                 s_ext = max(0.0, gamma)
-            out = {sp: max(0.0, inflow.get(sp, 0.0) + nu_m.get(sp, 0.0) * r + nu_s.get(sp, 0.0) * s_ext) for sp in species}
+            out = {
+                sp: max(0.0, inflow.get(sp, 0.0) + nu_m.get(sp, 0.0) * r + nu_s.get(sp, 0.0) * s_ext)
+                for sp in species
+            }
             o_new = sum(out.values())
             if abs(o_new - flow_out) < 1e-10 * q:
                 break
@@ -292,7 +299,10 @@ class Reactor(Equipment):
         if gpm > 0:
             u = gpm * dt / 60  # gallons in per step
             v = self.volume_gal
-            for reaction, x in ((self.reaction, self.effective_conversion(gpm)), (self.side, self.side_conversion)):
+            for reaction, x in (
+                (self.reaction, self.effective_conversion(gpm)),
+                (self.side, self.side_conversion),
+            ):
                 if reaction and x > 0:
                     # Stirred-tank kinetics, exact for any step size: each step the inflow mixes
                     # in, the content keeps r of its reactant, and u gallons overflow. Steady
@@ -423,7 +433,9 @@ class Decanter(Separator):
 
     def retune(self) -> None:
         if self.props is not None:
-            self.top = {s: (1 - self.leak if ph == ORGANIC else self.leak) for s, ph in self.props.phase.items()}
+            self.top = {
+                s: (1 - self.leak if ph == ORGANIC else self.leak) for s, ph in self.props.phase.items()
+            }
 
     def __post_init__(self):
         self.retune()

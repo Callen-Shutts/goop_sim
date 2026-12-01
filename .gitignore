@@ -7,3 +7,10 @@ dist/
 .pytest_cache/
 .vscode/
 src/goop_sim/_build_info.py
+.venv-newest/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.mypy_cache/
+.ruff_cache/

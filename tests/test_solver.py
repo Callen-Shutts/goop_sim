@@ -1,6 +1,7 @@
 """The level solver (content/solver.py): its pieces, on small hand-made plants."""
 
 import random
+
 import pytest
 
 from goop_sim.content import solver
@@ -37,8 +38,15 @@ def test_steady_out_matches_a_long_dynamic_run():
     ]
     for main, side, xs, inflow in cases:
         for x in (0.5, 0.9):
-            r = Reactor("R", reaction=parse(main), conversion=x, side=parse(side) if side else None,
-                        side_conversion=xs, volume_gal=300, rated_gpm=500)
+            r = Reactor(
+                "R",
+                reaction=parse(main),
+                conversion=x,
+                side=parse(side) if side else None,
+                side_conversion=xs,
+                volume_gal=300,
+                rated_gpm=500,
+            )
             gpm, dt = 60.0, 2.0
             per_step = Stream({k: v * gpm * dt / 60 for k, v in inflow.items()})
             out = Stream()
@@ -88,7 +96,9 @@ def test_a_column_reused_by_two_products_is_never_double_booked():
     r1 = Reactor("R101", reaction=chem.chain[0], conversion=0.8, volume_gal=250, rated_gpm=200)
     r2 = Reactor("R102", reaction=chem.chain[1], conversion=0.8, volume_gal=250, rated_gpm=200)
     col = Separator("C101", top={"A": 0.02, "B": 0.98, "C": 0.98, "W": 0.5}, rated_gpm=200)
-    plan = solver.solve([r1, r2, col], chem, contract([Order("C", 200, 0.5), Order("B", 200, 0.9)], {"A": 15_000}))
+    plan = solver.solve(
+        [r1, r2, col], chem, contract([Order("C", 200, 0.5), Order("B", 200, 0.9)], {"A": 15_000})
+    )
     used = [c for t in plan.trains.values() for c in t.columns]
     assert len(used) == len(set(used))
 
@@ -126,7 +136,7 @@ def test_fine_split_reaches_small_fractions_with_5_percent_splitters():
     plan = solver.solve([r1, r2], chem, contract([Order("C", 100, 0.3)], {"A": 15_000}))
     built = solver.build(plan, chem, contract([Order("C", 100, 0.3)], {"A": 15_000}))
     for sp in built.splitters:
-        assert round(sp.ratio / solver.SPLIT_STEP, 6) == int(round(sp.ratio / solver.SPLIT_STEP))  # 5% steps only
+        assert round(sp.ratio / solver.SPLIT_STEP, 6) == round(sp.ratio / solver.SPLIT_STEP)  # 5% steps only
     ratios = {round(a * b, 4) for a in [i / 20 for i in range(21)] for b in [i / 20 for i in range(21)]}
     assert 0.0225 in ratios and 0.0025 in ratios
 

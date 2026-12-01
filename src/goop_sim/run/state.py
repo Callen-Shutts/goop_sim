@@ -4,9 +4,9 @@ import copy
 import random
 import threading
 
+from goop_sim.content import solver
 from goop_sim.content.equipment import Namer, level_grant, starting_hand
 from goop_sim.content.parts import PART
-from goop_sim.content import solver
 from goop_sim.content.store import Offer, backstop_kit, fixing_item, reroll_offers, sell_price, stock_store
 from goop_sim.content.upgrades import Upgrade
 from goop_sim.run.contract import FEED_GAL, Contract, Payout, feed_name, make_bonus, make_contract, settle
@@ -22,7 +22,9 @@ REROLL_STEP = 25  # each reroll in the same store costs this much more
 FEED_HEADROOM = 1.15  # a contract's feed covers the solver's measured need by this much
 MIN_ORDER_GAL = 20  # orders too costly for any feed top-up shrink, but not below this
 FEED_TOPUP_MAX = 10.0  # the feed for a contract can be raised up to this many times its rolled size
-FEED_ROUNDS = 4  # sizing rounds: each confirms its feed by measuring with it (a capped, short feed shrinks the orders)
+FEED_ROUNDS = (
+    4  # sizing rounds: each confirms its feed by measuring with it (a capped, short feed shrinks the orders)
+)
 BONUS_HEADROOM = 1.25  # a bonus contract's feed: what the solver's plant needs, plus this much
 MIN_BONUS_FEED = 300  # gallons, for each raw feed a bonus contract uses
 
@@ -35,12 +37,15 @@ class RunState:
     """
 
     def __init__(self, seed: int | None = None):
-        self.seed = seed if seed is not None else random.randrange(2**31)
+        # A new run's seed is meant to be unpredictable; everything after it comes from self.rng.
+        self.seed = seed if seed is not None else random.randrange(2**31)  # noqa: TID251
         self.rng = random.Random(self.seed)
         self.chem = generate_chemistry(self.rng)
         self.namer = Namer()
         self.net = Network()
-        self.feeds: dict[str, Feed] = {}  # inlet name -> fixture: FEED A, FEED B, BUY C ... (added as contracts bring them)
+        self.feeds: dict[
+            str, Feed
+        ] = {}  # inlet name -> fixture: FEED A, FEED B, BUY C ... (added as contracts bring them)
         self.products: list[Outlet] = []  # one PRODUCT outlet per order; more are added as contracts grow
         self.waste = Outlet("WASTE", n_in=3)
         self.net.add(self.waste)
@@ -70,7 +75,9 @@ class RunState:
             unmet = solver.first_unmet(self.owned, self.chem, first)
             if unmet is None:
                 break
-            self.inventory.append(fixing_item(self.rng, self.chem, self.namer, 1, unmet, self.owned, first)[0])
+            self.inventory.append(
+                fixing_item(self.rng, self.chem, self.namer, 1, unmet, self.owned, first)[0]
+            )
         solver.cap_purities(first, self.owned, self.chem)
         # The dealt columns start set up the way the solver would run them for contract 1.
         for train in solver.solve(self.owned, self.chem, first).trains.values():
@@ -92,7 +99,14 @@ class RunState:
 
     def __setstate__(self, state: dict) -> None:
         self.__dict__.update(state)
-        for key, value in (("bonus", None), ("bonus_ready", False), ("bonus_result", None), ("bonus_payout", None), ("in_bonus", False), ("_bonus_job", None)):
+        for key, value in (
+            ("bonus", None),
+            ("bonus_ready", False),
+            ("bonus_result", None),
+            ("bonus_payout", None),
+            ("in_bonus", False),
+            ("_bonus_job", None),
+        ):
             self.__dict__.setdefault(key, value)
         # Saves from before reactions kept volume made 1 product per extent (2A + 3C -> D). Fix
         # the chain in place: reactors share these Reaction objects, so they are fixed too.
@@ -157,7 +171,7 @@ class RunState:
         for eq in self.net.equipment + self.inventory:
             eq.reset()
         c = self.contract
-        for name, fixture in self.feeds.items():
+        for fixture in self.feeds.values():
             fixture.restock(None)
         for s, stock in c.feeds.items():
             self.feeds[feed_name(s)].restock(stock)
@@ -168,7 +182,9 @@ class RunState:
         for pipe in self.net.pipes:
             pipe.empty()
 
-    def ensure_feed(self, contract: Contract, owned: list[Equipment], cancel: threading.Event | None = None) -> None:
+    def ensure_feed(
+        self, contract: Contract, owned: list[Equipment], cancel: threading.Event | None = None
+    ) -> None:
         """Beatability guarantee for quantity: if `owned` can reach the contract's purities but
         the level solver's built plant, run in the real simulation, needs more feed than the
         contract has (with FEED_HEADROOM to spare), give it more. Feed is free; only purity is
@@ -203,8 +219,13 @@ class RunState:
             if need is None or cancelled():
                 return
             # Each raw feed on its own: a plant draws them in its own ratio, not the rolled one.
-            scale = {s: max(1.0, min(FEED_TOPUP_MAX, FEED_HEADROOM * need.get(s, 0.0) / st.total())) for s, st in rolled.items()}
-            contract.feeds = {s: Stream({k: round(v * scale[s]) for k, v in st.items()}) for s, st in rolled.items()}
+            scale = {
+                s: max(1.0, min(FEED_TOPUP_MAX, FEED_HEADROOM * need.get(s, 0.0) / st.total()))
+                for s, st in rolled.items()
+            }
+            contract.feeds = {
+                s: Stream({k: round(v * scale[s]) for k, v in st.items()}) for s, st in rolled.items()
+            }
             # Confirm with the feed as it will be (rounded) and the purities as they will be: a
             # lowered purity or a hair's change in composition can mean a different design.
             lowered = solver.cap_purities(contract, owned, self.chem)
@@ -235,7 +256,12 @@ class RunState:
         if self._feed_job:
             self._feed_job["cancel"].set()
         work = copy.deepcopy(self.next_contract)  # orders and feed only; units are read, not copied
-        job = {"for": self.next_contract, "work": work, "done": threading.Event(), "cancel": threading.Event()}
+        job = {
+            "for": self.next_contract,
+            "work": work,
+            "done": threading.Event(),
+            "cancel": threading.Event(),
+        }
         owned = list(self.rails())
 
         def compute():
@@ -314,7 +340,9 @@ class RunState:
 
     def preview_payout(self) -> Payout:
         purities = [o.accepted_purity for o in self.products[: len(self.contract.orders)]]
-        return settle(self.contract, purities, self.offspec_total, self.spill_total, self.steam_total, self.bought_total)
+        return settle(
+            self.contract, purities, self.offspec_total, self.spill_total, self.steam_total, self.bought_total
+        )
 
     def complete_contract(self) -> Payout:
         """Pay out the met contract and stock the store. Call once per contract."""
@@ -332,9 +360,19 @@ class RunState:
         limits), so buying the NEEDED offers is always enough."""
         self.next_contract = make_contract(self.level + 1, self.chem, self.rng, min_orders=len(self.products))
         self.grant = level_grant(self.rng, self.chem, self.namer, self.level + 1)
-        self.kit = backstop_kit(self.rng, self.chem, self.next_contract, self.owned + self.grant, self.level + 1)
+        self.kit = backstop_kit(
+            self.rng, self.chem, self.next_contract, self.owned + self.grant, self.level + 1
+        )
         solver.cap_purities(self.next_contract, self.owned + self.grant + self.kit, self.chem)
-        self.offers = stock_store(self.rng, self.chem, self.namer, self.level + 1, self.next_contract, self.owned + self.grant, self.kit)
+        self.offers = stock_store(
+            self.rng,
+            self.chem,
+            self.namer,
+            self.level + 1,
+            self.next_contract,
+            self.owned + self.grant,
+            self.kit,
+        )
         self.schedule_feed()
         self.bonus = make_bonus(self.contract, self.rng)
         self.bonus_ready = False
@@ -346,7 +384,9 @@ class RunState:
 
     # -- bonus contract -------------------------------------------------------
 
-    def size_bonus(self, bonus: Contract, owned: list[Equipment], cancel: threading.Event | None = None) -> bool:
+    def size_bonus(
+        self, bonus: Contract, owned: list[Equipment], cancel: threading.Event | None = None
+    ) -> bool:
         """Set a bonus contract's feed: what the level solver's plant built from `owned` really
         draws to meet it, plus BONUS_HEADROOM (regular contracts get far more). Purities the plant
         can't reach are lowered to what it can. False if the plant can't make it at all."""
@@ -373,7 +413,13 @@ class RunState:
         if self.bonus is None or self.bonus_ready or self.in_bonus or self._bonus_job:
             return
         work = copy.deepcopy(self.bonus)
-        job = {"for": self.bonus, "work": work, "done": threading.Event(), "cancel": threading.Event(), "ok": False}
+        job = {
+            "for": self.bonus,
+            "work": work,
+            "done": threading.Event(),
+            "cancel": threading.Event(),
+            "ok": False,
+        }
         owned = list(self.owned)
 
         def compute():
@@ -486,7 +532,16 @@ class RunState:
             return False
         self.money -= self.reroll_cost
         self.reroll_cost += REROLL_STEP
-        self.offers = reroll_offers(self.offers, self.rng, self.chem, self.namer, self.level + 1, self.next_contract, self.owned + self.grant, self.kit)
+        self.offers = reroll_offers(
+            self.offers,
+            self.rng,
+            self.chem,
+            self.namer,
+            self.level + 1,
+            self.next_contract,
+            self.owned + self.grant,
+            self.kit,
+        )
         self.schedule_feed()
         return True
 
@@ -526,6 +581,8 @@ class RunState:
             self._bonus_job = None
         self.bonus, self.bonus_ready, self.bonus_result, self.bonus_payout = None, False, None, None
         self.level += 1
-        contract = self.next_contract or make_contract(self.level, self.chem, self.rng, min_orders=len(self.products))
+        contract = self.next_contract or make_contract(
+            self.level, self.chem, self.rng, min_orders=len(self.products)
+        )
         self.next_contract = None
         self.start_contract(contract)

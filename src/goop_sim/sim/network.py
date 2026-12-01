@@ -3,6 +3,7 @@ from typing import NamedTuple
 
 from goop_sim.sim.equipment import Equipment, Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
 from goop_sim.sim.stream import Stream
+
 # Most any unit can take in one step; more only happens in a recycle loop with no way out,
 # which then overflows here instead of circulating without limit.
 MAX_UNIT_GPM = 2500
@@ -115,7 +116,11 @@ class Network:
 
     def spilled_by(self, eq: Equipment) -> float:
         """Gallons spilled at this unit or its open ports since the last reset."""
-        return sum(gal for key, gal in self.spill_totals.items() if key is eq or (isinstance(key, Port) and key.equipment is eq))
+        return sum(
+            gal
+            for key, gal in self.spill_totals.items()
+            if key is eq or (isinstance(key, Port) and key.equipment is eq)
+        )
 
     def spill_reason(self, key) -> str:
         if isinstance(key, Port):
@@ -195,7 +200,7 @@ class Network:
 
     # -- flow -------------------------------------------------------------
 
-    def step(self, dt: float) -> None:
+    def step(self, dt: float) -> None:  # noqa: C901 - complexity debt, see CONTRIBUTING.md
         """Advance `dt` simulated seconds.
 
         Pumps on a feed or tank draw first. Then every inline unit (pump, reactor, column,
@@ -250,7 +255,7 @@ class Network:
             if stream.total() > 1e-9 or isinstance(eq, Reactor):
                 self._process(eq, stream)
 
-    def _inline_order(self) -> tuple[list[Equipment], set[Pipe]]:
+    def _inline_order(self) -> tuple[list[Equipment], set[Pipe]]:  # noqa: C901 - complexity debt, see CONTRIBUTING.md
         """Inline units upstream-first, and the recycle pipes between them.
 
         Recycle pipes are the ones that close a loop, found by a depth-first search that starts
@@ -283,7 +288,7 @@ class Network:
             if eq not in state:
                 visit(eq)
 
-        indeg = {eq: 0 for eq in inline}
+        indeg = dict.fromkeys(inline, 0)
         for eq in inline:
             for pipe in succ[eq]:
                 if pipe not in recycle:

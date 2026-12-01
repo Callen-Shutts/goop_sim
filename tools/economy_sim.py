@@ -25,17 +25,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import goop_sim.content.equipment as equipment_mod  # noqa: E402
-import goop_sim.content.store as store_mod  # noqa: E402
-import goop_sim.content.upgrades as upgrades_mod  # noqa: E402
-import goop_sim.run.contract as contract_mod  # noqa: E402
-import goop_sim.run.state as state_mod  # noqa: E402
-from goop_sim.content import solver  # noqa: E402
-from goop_sim.content.parts import PART  # noqa: E402
-from goop_sim.content.upgrades import Upgrade  # noqa: E402
-from goop_sim.run.contract import settle  # noqa: E402
-from goop_sim.run.state import RunState  # noqa: E402
-from goop_sim.sim.equipment import REFLUX_DEFAULT, Mixer, Pump, Reactor, Separator, Splitter, Tank  # noqa: E402
+import goop_sim.content.equipment as equipment_mod
+import goop_sim.content.store as store_mod
+import goop_sim.content.upgrades as upgrades_mod
+import goop_sim.run.contract as contract_mod
+import goop_sim.run.state as state_mod
+from goop_sim.content import solver
+from goop_sim.content.parts import PART
+from goop_sim.run.contract import settle
+from goop_sim.run.state import RunState
+from goop_sim.sim.equipment import REFLUX_DEFAULT, Mixer, Pump, Reactor, Separator, Splitter, Tank
 
 TUNABLE = {
     "BASE_PAY": contract_mod,
@@ -115,7 +114,11 @@ def meets(owned, chem, contract) -> tuple[bool, list[float], float]:
     plan = solver.solve(owned, chem, contract)
     steam = 0.0
     for t in plan.trains.values():
-        made = sum(o.quantity_gal / max(p, 1e-6) for o, p in zip(contract.orders, plan.purities) if o.species == t.product)
+        made = sum(
+            o.quantity_gal / max(p, 1e-6)
+            for o, p in zip(contract.orders, plan.purities)
+            if o.species == t.product
+        )
         made = max(made, 500.0)  # intermediates feed later reactions
         flow = 1.5 * made  # the reactor's outflow carries more than the product it yields
         steam += sum((cfg[1] + 1) / (REFLUX_DEFAULT + 1) * flow for cfg in t.configs if cfg)
@@ -153,7 +156,7 @@ def _best_target(run, offer, targets):
 
 def _sell_spares(run, need: int) -> None:
     """Sell inventory units, least useful first, until `need` money is on hand."""
-    spares = sorted(run.inventory, key=lambda eq: run.sell_price(eq))
+    spares = sorted(run.inventory, key=run.sell_price)
     for eq in spares:
         if run.money >= need:
             return
@@ -193,11 +196,16 @@ def _value(run, offer) -> float:
         if not targets:
             return 0.0
         return 60.0 if any(isinstance(t, (Reactor, Separator)) for t in targets) else 20.0
-    after = meets(_future(run) + [offer.item], run.chem, run.next_contract)[1]
+    after = meets([*_future(run), offer.item], run.chem, run.next_contract)[1]
     gain = 0.0
     for o, b, a in zip(orders, before, after):
         head = max(1e-9, 1 - o.purity)
-        gain += base * contract_mod.PURITY_BONUS * max(0.0, min(1, (a - o.purity) / head) - min(1, max(0, (b - o.purity) / head))) / len(orders)
+        gain += (
+            base
+            * contract_mod.PURITY_BONUS
+            * max(0.0, min(1, (a - o.purity) / head) - min(1, max(0, (b - o.purity) / head)))
+            / len(orders)
+        )
     return gain
 
 
@@ -244,7 +252,9 @@ def play_bonus(run, rng, policy: str, result) -> None:
     if rng.random() >= take or (cautious and run.money < 2 * bonus.forfeit):
         return
     if rng.random() < win:
-        pay = round(bonus.base_pay * (1 + contract_mod.PURITY_BONUS * rng.uniform(0.1, 0.5)) - rng.uniform(0, 60))
+        pay = round(
+            bonus.base_pay * (1 + contract_mod.PURITY_BONUS * rng.uniform(0.1, 0.5)) - rng.uniform(0, 60)
+        )
         run.money += pay
         result.bonus.append(pay)
     else:
@@ -330,7 +340,9 @@ def simulate(seed: int, policy: str, horizon: int) -> RunResult:
             run.inventory.remove(eq)
             eq.pos = (0, 0)
             run.net.add(eq)
-        purities = [max(o.purity, min(0.995, p - rng.uniform(0, skill.shortfall))) for o, p in zip(orders, estimate)]
+        purities = [
+            max(o.purity, min(0.995, p - rng.uniform(0, skill.shortfall))) for o, p in zip(orders, estimate)
+        ]
         gallons = sum(o.quantity_gal for o in orders)
         offspec = gallons * rng.uniform(*skill.offspec)
         spill = gallons * rng.uniform(*skill.spill)
@@ -375,9 +387,13 @@ def report(results: list[RunResult], horizon: int, survive_at: int) -> str:
         return sum(1 for r in rs if r.failure and r.completed < n) / max(1, len(rs))
 
     mixed = sum(MIX[p] * fail_by(by[p], survive_at) for p in POLICIES)
-    lines.append(f"FAILED BEFORE CONTRACT {survive_at} (weighted mix {', '.join(f'{p} {int(MIX[p]*100)}%' for p in MIX)}): {mixed:.1%}")
+    lines.append(
+        f"FAILED BEFORE CONTRACT {survive_at} (weighted mix {', '.join(f'{p} {int(MIX[p] * 100)}%' for p in MIX)}): {mixed:.1%}"
+    )
     lines.append("")
-    lines.append(f"{'policy':10s} {'runs':>5s} {'fail<' + str(survive_at):>8s} {'fail<' + str(horizon + 1):>8s} {'avg done':>8s}  reasons")
+    lines.append(
+        f"{'policy':10s} {'runs':>5s} {'fail<' + str(survive_at):>8s} {'fail<' + str(horizon + 1):>8s} {'avg done':>8s}  reasons"
+    )
     for p, rs in by.items():
         reasons = Counter(r.failure for r in rs if r.failure)
         lines.append(
@@ -385,7 +401,9 @@ def report(results: list[RunResult], horizon: int, survive_at: int) -> str:
             f"{statistics.mean(r.completed for r in rs):8.2f}  {dict(reasons)}"
         )
     lines.append("")
-    lines.append("per store visit (before contract n):  cash after shopping (median) | units owned (mean) | could buy all 6 | NEEDED offer | NEEDED > cash")
+    lines.append(
+        "per store visit (before contract n):  cash after shopping (median) | units owned (mean) | could buy all 6 | NEEDED offer | NEEDED > cash"
+    )
     for n in range(2, horizon + 1):
         i = n - 2
         rows = [r for r in results if len(r.money) > i]
@@ -396,11 +414,17 @@ def report(results: list[RunResult], horizon: int, survive_at: int) -> str:
         all3 = statistics.mean(r.could_buy_all[i] for r in rows)
         need = statistics.mean(r.needed[i] for r in rows)
         short = statistics.mean(r.needed_unaffordable[i] for r in rows)
-        lines.append(f"  contract {n}: ${cash:>6,.0f} | {owned:5.1f} | {all3:6.1%} | {need:6.1%} | {short:6.1%}")
+        lines.append(
+            f"  contract {n}: ${cash:>6,.0f} | {owned:5.1f} | {all3:6.1%} | {need:6.1%} | {short:6.1%}"
+        )
     lines.append("")
-    lines.append("mean price of NEEDED offers when there is one: " + "  ".join(
-        f"#{n} ${statistics.mean(x for r in results if len(r.needed_price) > n - 2 for x in [r.needed_price[n - 2]] if x) if any(len(r.needed_price) > n - 2 and r.needed_price[n - 2] for r in results) else 0:,.0f}"
-        for n in range(2, horizon + 1)))
+    lines.append(
+        "mean price of NEEDED offers when there is one: "
+        + "  ".join(
+            f"#{n} ${statistics.mean(x for r in results if len(r.needed_price) > n - 2 for x in [r.needed_price[n - 2]] if x) if any(len(r.needed_price) > n - 2 and r.needed_price[n - 2] for r in results) else 0:,.0f}"
+            for n in range(2, horizon + 1)
+        )
+    )
     pays = [statistics.mean(r.payouts[i] for r in results if len(r.payouts) > i) for i in range(horizon)]
     lines.append("")
     lines.append("mean payout by contract: " + "  ".join(f"#{i + 1} ${p:,.0f}" for i, p in enumerate(pays)))
@@ -436,7 +460,9 @@ def _simulate_args(args):
     return simulate(*args)
 
 
-def run_batch(runs: int, horizon: int, params: dict | None = None, seed0: int = 0, jobs: int | None = None) -> list[RunResult]:
+def run_batch(
+    runs: int, horizon: int, params: dict | None = None, seed0: int = 0, jobs: int | None = None
+) -> list[RunResult]:
     """`runs` runs per policy. Spread over every CPU core unless `jobs` is 1 (each run plays the
     real store, whose NEEDED guarantee runs the level solver)."""
     if params:

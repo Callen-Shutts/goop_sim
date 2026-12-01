@@ -79,7 +79,7 @@ def test_store_state_round_trips_and_still_works():
     assert loaded.reroll_cost == run.reroll_cost and loaded.money == run.money
     for offer in loaded.offers:  # buying works, and upgrade targets are the loaded units
         targets = loaded.targets(offer)
-        assert loaded.buy(offer, targets[0] if targets else None) or offer.is_upgrade and not targets
+        assert loaded.buy(offer, targets[0] if targets else None) or (offer.is_upgrade and not targets)
         if targets:
             assert any(targets[0] is eq for eq in loaded.owned + loaded.grant)
     loaded.advance(loaded.grant)  # the next contract's feed is sized (again, if needed) and starts
@@ -150,7 +150,7 @@ def test_a_failed_write_keeps_the_old_save(monkeypatch):
         raise OSError("disk full")
 
     monkeypatch.setattr(saves.os, "replace", boom)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="disk full"):
         saves.write("slot1", run)
     assert saves.path_of("slot1").read_bytes() == before
 

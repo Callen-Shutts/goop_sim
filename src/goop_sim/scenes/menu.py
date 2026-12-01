@@ -10,7 +10,13 @@ from goop_sim.scenes.slots import ROW_W, SlotList
 from goop_sim.ui import theme, widgets
 
 BUTTON_W, BUTTON_H, BUTTON_GAP = 300, 44, 10
-MAIN = (("RESUME", "resume"), ("SAVE TO SLOT", "save"), ("LOAD", "load"), ("MAIN MENU", "title"), ("QUIT TO DESKTOP", "quit"))
+MAIN = (
+    ("RESUME", "resume"),
+    ("SAVE TO SLOT", "save"),
+    ("LOAD", "load"),
+    ("MAIN MENU", "title"),
+    ("QUIT TO DESKTOP", "quit"),
+)
 
 
 class PauseMenu:
@@ -39,7 +45,9 @@ class PauseMenu:
 
     def button_rect(self, i: int) -> pygame.Rect:
         box = self.box()
-        return pygame.Rect(box.centerx - BUTTON_W // 2, box.y + 70 + i * (BUTTON_H + BUTTON_GAP), BUTTON_W, BUTTON_H)
+        return pygame.Rect(
+            box.centerx - BUTTON_W // 2, box.y + 70 + i * (BUTTON_H + BUTTON_GAP), BUTTON_W, BUTTON_H
+        )
 
     def slots_origin(self) -> tuple[int, int]:
         box = self.box()
@@ -95,11 +103,10 @@ class PauseMenu:
                         return
                 if not self.box().collidepoint(event.pos):
                     self.close()
+            elif self.back_rect().collidepoint(event.pos):
+                self.open_page("main")
             else:
-                if self.back_rect().collidepoint(event.pos):
-                    self.open_page("main")
-                else:
-                    self.slots.click(self.slots_origin(), event.pos)
+                self.slots.click(self.slots_origin(), event.pos)
         elif event.type == pygame.KEYDOWN and event.key == pygame.K_RETURN and self.page == "main":
             self.close()
 

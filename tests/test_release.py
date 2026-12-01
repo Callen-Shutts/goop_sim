@@ -19,7 +19,7 @@ def load_release_tool():
 
 def test_source_checkout_is_a_dev_build_with_the_pyproject_version():
     assert version.CHANNEL == "dev"
-    assert version.VERSION == load_release_tool().project_version()
+    assert load_release_tool().project_version() == version.VERSION
     assert version.label() == f"v{version.VERSION} DEV"
     assert version.VERSION in version.describe()
 
@@ -78,19 +78,22 @@ def test_publishing_needs_a_finished_build_with_written_notes(tmp_path):
         tool.release_assets("0.2.0a1", tmp_path)
 
 
-@pytest.mark.parametrize("ver,channel,ok", [
-    ("0.2.0a1", "alpha", True),
-    ("0.2.0b3", "beta", True),
-    ("0.2.0rc1", "rc", True),
-    ("0.2.0", "release", True),
-    ("0.2.0", "dev", True),
-    ("0.2.0a1", "dev", True),
-    ("0.2.0", "alpha", False),
-    ("0.2.0b1", "alpha", False),
-    ("0.2.0a1", "release", False),
-    ("0.2", "release", False),
-    ("v0.2.0", "release", False),
-])
+@pytest.mark.parametrize(
+    ("ver", "channel", "ok"),
+    [
+        ("0.2.0a1", "alpha", True),
+        ("0.2.0b3", "beta", True),
+        ("0.2.0rc1", "rc", True),
+        ("0.2.0", "release", True),
+        ("0.2.0", "dev", True),
+        ("0.2.0a1", "dev", True),
+        ("0.2.0", "alpha", False),
+        ("0.2.0b1", "alpha", False),
+        ("0.2.0a1", "release", False),
+        ("0.2", "release", False),
+        ("v0.2.0", "release", False),
+    ],
+)
 def test_staged_versions_must_match_their_channel(ver, channel, ok):
     tool = load_release_tool()
     if ok:

@@ -53,7 +53,9 @@ def test_letters_are_fixed_and_stoichiometry_varies():
     for chem in chems:
         assert chem.waste == "W"
         letters = [s for s in chem.species if s != "X"]
-        assert "".join(letters) == "ABCDEFGH"[: len(letters)]  # A (B) raw, then C, D, ... in unlock order; maybe X
+        assert (
+            "".join(letters) == "ABCDEFGH"[: len(letters)]
+        )  # A (B) raw, then C, D, ... in unlock order; maybe X
     chains = {tuple(r.label for r in chem.chain) for chem in chems}
     assert len(chains) > 50  # nearly every run is different
     coefficients = {c for chem in chems for r in chem.chain for c in r.reactants.values()}
@@ -97,7 +99,10 @@ def test_starting_hand_is_lean_and_can_meet_contract_1():
     for seed in SEEDS:
         run = RunState(seed=seed)
         base = 6 if len(run.chem.raws_at(1)) == 1 else 8  # two raw materials: a third pump and a mixer
-        assert len(run.inventory) in (base, base + 1)  # one more when the dealt column wasn't enough (a free fix)
+        assert len(run.inventory) in (
+            base,
+            base + 1,
+        )  # one more when the dealt column wasn't enough (a free fix)
         extra += len(run.inventory) == base + 1
         assert solver.first_unmet(run.owned, run.chem, run.contract) is None
     assert extra <= len(SEEDS) // 10  # the dealt hand nearly always does it alone
@@ -170,7 +175,9 @@ def test_contracts_escalate_and_stay_achievable():
             assert set(c.feeds) == set(chem.raws_at(c.level))
             cost = sum(o.quantity_gal * chem.feed_per_gal(o.species) for o in c.orders)
             # quantities round to 100 gal, with a 100 gal minimum per order
-            rounding = sum((100 if o.quantity_gal <= 100 else 50) * chem.feed_per_gal(o.species) for o in c.orders)
+            rounding = sum(
+                (100 if o.quantity_gal <= 100 else 50) * chem.feed_per_gal(o.species) for o in c.orders
+            )
             assert cost <= MAX_YIELD_SHARE * c.feed_total * 1.1 + rounding
 
 
@@ -352,23 +359,30 @@ def test_every_run_rolls_physical_properties():
         chem = generate_chemistry(random.Random(seed))
         again = generate_chemistry(random.Random(seed))
         p = chem.props
-        assert p.ladder == again.props.ladder and p.alpha == again.props.alpha and p.phase == again.props.phase
+        assert (
+            p.ladder == again.props.ladder and p.alpha == again.props.alpha and p.phase == again.props.phase
+        )
         assert sorted(p.ladder) == sorted(chem.all_species) and len(p.alpha) == len(p.ladder) - 1
         assert all(a in ALPHAS or a == CLOSE_ALPHA for a in p.alpha)
         assert set(p.phase.values()) <= {"aq", "org"}
         first = chem.target(1)
         i = p.ladder.index(first)
         for j in (i - 1, i):
-            if 0 <= j < len(p.alpha) and p.alpha[j] != CLOSE_ALPHA:  # (a later product's close partner: not there at contract 1)
+            if (
+                0 <= j < len(p.alpha) and p.alpha[j] != CLOSE_ALPHA
+            ):  # (a later product's close partner: not there at contract 1)
                 assert p.alpha[j] >= FIRST_PRODUCT_MIN_ALPHA  # contract 1 is never a hard split
         if CLOSE_ALPHA in p.alpha:
             close += 1
             j = p.alpha.index(CLOSE_ALPHA)
             a, b = p.ladder[j], p.ladder[j + 1]
 
+            # Called only within this iteration, so the loop variables it reads are the current ones.
             def way_around(product, partner):
-                reaction = next((r for r in chem.chain[1:] if product in r.products), None)
-                return reaction is not None and (partner in reaction.reactants or p.phase[partner] != p.phase[product])
+                reaction = next((r for r in chem.chain[1:] if product in r.products), None)  # noqa: B023
+                return reaction is not None and (
+                    partner in reaction.reactants or p.phase[partner] != p.phase[product]  # noqa: B023
+                )
 
             assert way_around(a, b) or way_around(b, a)  # react it away, or decant it
     assert 40 < close < 140
