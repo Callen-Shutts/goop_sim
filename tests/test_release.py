@@ -48,6 +48,36 @@ def test_smoke_test_runs_every_screen_and_leaves_the_environment_alone():
     assert os.environ.get("GOOP_DATA_DIR") == before
 
 
+def test_github_release_is_a_prerelease_except_for_releases(tmp_path):
+    tool = load_release_tool()
+    files = (tmp_path / "a.zip", tmp_path / "a.sha256", tmp_path / "a-notes.md")
+    push, create = tool.github_commands("0.2.0a1", *files)
+    assert push == ["git", "push", "origin", "refs/tags/v0.2.0a1"]
+    assert create[:4] == ["gh", "release", "create", "v0.2.0a1"] and "--prerelease" in create
+    assert "Goop Sim 0.2.0a1 (alpha)" in create and "--verify-tag" in create
+    _push, create = tool.github_commands("0.2.0", *files)
+    assert "--prerelease" not in create and "Goop Sim 0.2.0" in create
+
+
+def test_publishing_needs_a_finished_build_with_written_notes(tmp_path):
+    tool = load_release_tool()
+    with pytest.raises(tool.ReleaseError, match="missing"):
+        tool.release_assets("0.2.0a1", tmp_path)
+    name = f"GoopSim-0.2.0a1-{tool.platform_tag()}"
+    zip_path = tmp_path / f"{name}.zip"
+    zip_path.write_bytes(b"not really a zip")
+    (tmp_path / f"{name}.sha256").write_text(f"{tool.sha256(zip_path)}  {zip_path.name}\n", encoding="utf-8")
+    notes = tmp_path / f"{name}-notes.md"
+    notes.write_text(f"## What to try this round\n\n- {tool.PLACEHOLDER}\n", encoding="utf-8")
+    with pytest.raises(tool.ReleaseError, match="What to try"):
+        tool.release_assets("0.2.0a1", tmp_path)
+    notes.write_text("## What to try this round\n\n- The new store.\n", encoding="utf-8")
+    assert tool.release_assets("0.2.0a1", tmp_path)[0] == zip_path
+    zip_path.write_bytes(b"changed after the build")
+    with pytest.raises(tool.ReleaseError, match="sha256"):
+        tool.release_assets("0.2.0a1", tmp_path)
+
+
 @pytest.mark.parametrize(
     ("ver", "channel", "ok"),
     [
