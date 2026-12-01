@@ -293,7 +293,7 @@ def offer_intermediate(
     species = rng.choice(sorted(needs))
     need = needs[species]
     purity = rng.uniform(*BUY_PURITY)
-    dirt = rng.choice([chem.waste] + chem.raws_at(level))
+    dirt = rng.choice([chem.waste, *chem.raws_at(level)])
     gal = max(200, round(need * rng.uniform(*BUY_STOCK) / purity, -2))
     price = max(0.05, round(base * rng.uniform(*BUY_COST) / need, 2))
     return Bought(species, Stream({species: gal * purity, dirt: gal * (1 - purity)}), price)

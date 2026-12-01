@@ -1,3 +1,4 @@
+import itertools
 import math
 from contextlib import contextmanager
 
@@ -294,7 +295,7 @@ class PlayScene(Scene):
     def pipe_at(self, pos):
         """Hit-test against the drawn routes (lanes and jumps included)."""
         for pipe, (path, _hops) in route_pipes(self.net.pipes, self.net.equipment).items():
-            if any(dist_to_segment(pos, a, b) <= max(6, 6 / self.zoom) for a, b in zip(path, path[1:])):
+            if any(dist_to_segment(pos, a, b) <= max(6, 6 / self.zoom) for a, b in itertools.pairwise(path)):
                 return pipe
         return None
 
@@ -554,7 +555,7 @@ class PlayScene(Scene):
 
     # -- input -------------------------------------------------------------
 
-    def handle_event(self, event):
+    def handle_event(self, event):  # noqa: C901 - complexity debt, see CONTRIBUTING.md
         if event.type == pygame.MOUSEMOTION:
             self.mouse = event.pos
             self.on_motion(event.pos)

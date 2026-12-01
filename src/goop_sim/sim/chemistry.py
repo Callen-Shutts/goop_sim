@@ -52,8 +52,8 @@ def parse(spec: str) -> Reaction:
 
     def terms(text):
         out = {}
-        for term in text.split("+"):
-            term = term.strip()
+        for raw in text.split("+"):
+            term = raw.strip()
             coef = float(term[:-1]) if len(term) > 1 else 1.0
             out[term[-1]] = coef
         return out
@@ -151,7 +151,7 @@ class Chemistry:
 
     @property
     def all_species(self) -> list[str]:
-        return self.species + [self.waste]
+        return [*self.species, self.waste]
 
     def target(self, level: int) -> str:
         """Species a contract at `level` asks for. Past the end of the chain it stays on the last one."""

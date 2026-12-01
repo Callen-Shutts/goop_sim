@@ -166,7 +166,7 @@ def test_flooded_column_smears_toward_half():
     c = Separator("C", top={"A": 0.9, "B": 0.1}, rated_gpm=100)
     assert c.effective_top(50) == pytest.approx({"A": 0.9, "B": 0.1})
     assert c.effective_top(200) == pytest.approx({"A": 0.7, "B": 0.3})
-    top, bottom = c.split(Stream(A=10, B=10), 200)
+    top, _bottom = c.split(Stream(A=10, B=10), 200)
     assert top == pytest.approx({"A": 7, "B": 3})
 
 
@@ -552,7 +552,7 @@ def lic_plant(sp=0.5, capacity=1000, **tank_kw):
 
 
 def test_level_controller_holds_the_tank_at_its_setpoint():
-    net, tank, p2, out = lic_plant(sp=0.4)
+    net, tank, p2, _out = lic_plant(sp=0.4)
     assert net.controller_of(p2) is tank
     for _ in range(1500):
         net.step(1)
@@ -568,7 +568,7 @@ def test_level_controller_holds_the_tank_at_its_setpoint():
 
 
 def test_level_controller_off_runs_the_pump_at_its_setpoint():
-    net, tank, p2, out = lic_plant(level_control=False)
+    net, tank, p2, _out = lic_plant(level_control=False)
     assert net.controller_of(p2) is None
     for _ in range(100):
         net.step(1)

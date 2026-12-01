@@ -1,3 +1,4 @@
+import itertools
 import random
 
 from goop_sim.sim.chemistry import parse
@@ -145,7 +146,7 @@ def test_random_tangles_flow_right_without_overlaps():
 def chain(n):
     """FEED -> n units in series -> PRODUCT: a long, thin plant."""
     units = [Pump(f"P{i}") if i % 2 else Reactor(f"R{i}", reaction=parse("A>B")) for i in range(n)]
-    net, feed, product, waste = plant(*units)
+    net, feed, product, _waste = plant(*units)
     prev = feed
     for eq in units:
         net.connect(Port(prev, "out"), Port(eq, "in"))
@@ -157,7 +158,7 @@ def chain(n):
 def test_long_plant_wraps_into_rows_that_fit_the_view():
     from goop_sim.ui.geometry import pipe_points
 
-    net, feed, product, units = chain(16)
+    net, feed, _product, units = chain(16)
     moves = tidy(net, ORIGIN, aspect=16 / 9)
     for eq, pos in moves.items():
         eq.pos = pos
@@ -173,7 +174,7 @@ def test_long_plant_wraps_into_rows_that_fit_the_view():
         a, b = pipe.out.equipment, pipe.into.equipment
         if b.pos[1] > a.pos[1]:  # wraps down to the next row: through the gap, over no unit
             pts = pipe_points(pipe, 0, net.equipment)
-            for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+            for (x1, y1), (x2, y2) in itertools.pairwise(pts):
                 if y1 == y2:
                     seg = (min(x1, x2), y1, abs(x2 - x1) + 1, 1)
                     assert not any(

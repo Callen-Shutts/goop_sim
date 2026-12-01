@@ -49,7 +49,7 @@ def test_smoke_test_runs_every_screen_and_leaves_the_environment_alone():
 
 
 @pytest.mark.parametrize(
-    "ver,channel,ok",
+    ("ver", "channel", "ok"),
     [
         ("0.2.0a1", "alpha", True),
         ("0.2.0b3", "beta", True),

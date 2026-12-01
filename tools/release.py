@@ -57,7 +57,7 @@ def git(*args: str) -> str:
 
 
 def git_ok(*args: str) -> bool:
-    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True).returncode == 0
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, check=False).returncode == 0
 
 
 def project_version() -> str:
@@ -116,7 +116,7 @@ def check_tree(version: str, channel: str, allow_dirty: bool) -> tuple[str, bool
 
 def run_tests() -> None:
     step("Running the tests (beatability included, about a minute)")
-    result = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=ROOT)
+    result = subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=ROOT, check=False)
     if result.returncode != 0:
         raise ReleaseError("tests failed; not building")
 
@@ -166,7 +166,7 @@ def pyinstaller(onefile: bool) -> Path:
     assets = ROOT / "assets"
     if any(p.is_file() for p in assets.rglob("*")):
         cmd[-1:-1] = ["--add-data", f"{assets}{os.pathsep}assets"]
-    if subprocess.run(cmd, cwd=ROOT).returncode != 0:
+    if subprocess.run(cmd, cwd=ROOT, check=False).returncode != 0:
         raise ReleaseError("PyInstaller failed")
     if onefile:
         bundle.mkdir(parents=True)
@@ -186,7 +186,9 @@ def smoke_test(bundle: Path) -> None:
     log.unlink(missing_ok=True)
     env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", GOOP_SMOKE_LOG=str(log))
     try:
-        result = subprocess.run([str(executable(bundle)), "--smoke-test"], env=env, timeout=SMOKE_TIMEOUT)
+        result = subprocess.run(
+            [str(executable(bundle)), "--smoke-test"], env=env, timeout=SMOKE_TIMEOUT, check=False
+        )
     except subprocess.TimeoutExpired:
         raise ReleaseError(
             f"the built game didn't finish its smoke test in {SMOKE_TIMEOUT}s (an error dialog "

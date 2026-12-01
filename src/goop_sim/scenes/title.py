@@ -80,7 +80,7 @@ class TitleScene(Scene):
         if page == "load":
             self.slots = SlotList("load", on_load=self.game.load_slot)
         elif page == "new":
-            self.seed_text = str(random.randrange(MAX_SEED))
+            self.seed_text = str(random.randrange(MAX_SEED))  # noqa: TID251 - a fresh seed, meant to be unpredictable
         else:
             self.refresh()
 
@@ -133,7 +133,7 @@ class TitleScene(Scene):
                     return
         elif self.page == "new":
             if self.random_rect().collidepoint(pos):
-                self.seed_text = str(random.randrange(MAX_SEED))
+                self.seed_text = str(random.randrange(MAX_SEED))  # noqa: TID251 - a fresh seed, meant to be unpredictable
             elif self.start_rect().collidepoint(pos):
                 self.start()
             elif self.new_back_rect().collidepoint(pos):

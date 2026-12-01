@@ -150,7 +150,7 @@ def test_a_failed_write_keeps_the_old_save(monkeypatch):
         raise OSError("disk full")
 
     monkeypatch.setattr(saves.os, "replace", boom)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="disk full"):
         saves.write("slot1", run)
     assert saves.path_of("slot1").read_bytes() == before
 

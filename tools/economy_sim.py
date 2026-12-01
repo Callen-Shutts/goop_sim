@@ -156,7 +156,7 @@ def _best_target(run, offer, targets):
 
 def _sell_spares(run, need: int) -> None:
     """Sell inventory units, least useful first, until `need` money is on hand."""
-    spares = sorted(run.inventory, key=lambda eq: run.sell_price(eq))
+    spares = sorted(run.inventory, key=run.sell_price)
     for eq in spares:
         if run.money >= need:
             return
@@ -196,7 +196,7 @@ def _value(run, offer) -> float:
         if not targets:
             return 0.0
         return 60.0 if any(isinstance(t, (Reactor, Separator)) for t in targets) else 20.0
-    after = meets(_future(run) + [offer.item], run.chem, run.next_contract)[1]
+    after = meets([*_future(run), offer.item], run.chem, run.next_contract)[1]
     gain = 0.0
     for o, b, a in zip(orders, before, after):
         head = max(1e-9, 1 - o.purity)

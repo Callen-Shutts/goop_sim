@@ -217,7 +217,7 @@ def capacity_of(col: Separator, config) -> float:
     return col.capacity_at(config[1]) if config else col.rated_gpm
 
 
-def _trains_for(
+def _trains_for(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
     reaction, reactors, srcs, src_comp, src_cost, src_used, columns, chem, upstream
 ) -> list[Train]:
     """Every design for one reaction given its sources' streams (before pruning to a beam)."""
@@ -376,7 +376,7 @@ def _beam(trains: list[Train], width: int = BEAM) -> list[Train]:
     return [front[round(i * step)] for i in range(width)]
 
 
-def solve(owned, chem, contract, feed_budget: float = FEED_BUDGET, first: bool = False) -> Plan:
+def solve(owned, chem, contract, feed_budget: float = FEED_BUDGET, first: bool = False) -> Plan:  # noqa: C901 - complexity debt, see CONTRIBUTING.md
     """The best canonical design for `contract` using the reactors and columns in `owned`.
 
     Depth-first over the reactions the contract needs, upstream first: each reaction's designs
@@ -417,7 +417,7 @@ def solve(owned, chem, contract, feed_budget: float = FEED_BUDGET, first: bool =
         return seen[key]
 
     def _candidates(r, srcs, chosen: dict) -> list[Train]:
-        src_comp, src_cost, src_used, upstream = [], [], [], {}
+        src_comp, src_cost, upstream = [], [], {}
         for s in srcs:
             if isinstance(s, str):
                 src_comp.append(feed_comp[s])
@@ -602,7 +602,7 @@ def _share_of(train: Train, source) -> float:
     return train.share if train.sources[0] == source else 1 - train.share
 
 
-def build(plan: Plan, chem, contract, gpm: float | None = None) -> Built:
+def build(plan: Plan, chem, contract, gpm: float | None = None) -> Built:  # noqa: C901 - complexity debt, see CONTRIBUTING.md
     """The plan as a real Network, with fresh copies of the chosen units (owned ones untouched).
     `gpm` is the total rate drawn from the raw feeds."""
     net = Network()
@@ -696,7 +696,7 @@ def build(plan: Plan, chem, contract, gpm: float | None = None) -> Built:
         the fine branch is whichever of the two is smaller."""
         flip = f > 0.5
         target = 1 - f if flip else f
-        steps = [i * SPLIT_STEP for i in range(int(round(1 / SPLIT_STEP)) + 1)]
+        steps = [i * SPLIT_STEP for i in range(round(1 / SPLIT_STEP) + 1)]
         a, b = min(((x, y) for x in steps for y in steps), key=lambda p: (abs(p[0] * p[1] - target), -p[0]))
         n = len(built.splitters)
         sa, sb, mx = Splitter(f"SP{n + 1}"), Splitter(f"SP{n + 2}"), Mixer(f"MXS{n + 1}")
@@ -829,7 +829,7 @@ def tune(built: Built, plan: Plan, contract, rounds: int = 4) -> tuple[float, St
         return (min(a[0], PURITY_MARGIN), -_total(a[1]))
 
     best = _assess(built, plan, contract)
-    settings = [round(i * SPLIT_STEP, 4) for i in range(int(round(1 / SPLIT_STEP)) + 1)]
+    settings = [round(i * SPLIT_STEP, 4) for i in range(round(1 / SPLIT_STEP) + 1)]
     for round_ in range(rounds):
         improved = False
         for sp in built.splitters:

@@ -377,10 +377,11 @@ def test_every_run_rolls_physical_properties():
             j = p.alpha.index(CLOSE_ALPHA)
             a, b = p.ladder[j], p.ladder[j + 1]
 
+            # Called only within this iteration, so the loop variables it reads are the current ones.
             def way_around(product, partner):
-                reaction = next((r for r in chem.chain[1:] if product in r.products), None)
+                reaction = next((r for r in chem.chain[1:] if product in r.products), None)  # noqa: B023
                 return reaction is not None and (
-                    partner in reaction.reactants or p.phase[partner] != p.phase[product]
+                    partner in reaction.reactants or p.phase[partner] != p.phase[product]  # noqa: B023
                 )
 
             assert way_around(a, b) or way_around(b, a)  # react it away, or decant it

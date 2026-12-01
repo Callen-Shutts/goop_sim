@@ -190,7 +190,7 @@ class StoreScene(Scene):
     def menu_rect(self) -> pygame.Rect:
         return pygame.Rect(20, H - 52, 140, 42)
 
-    def on_click(self, pos):
+    def on_click(self, pos):  # noqa: C901 - complexity debt, see CONTRIBUTING.md
         if self.picking:
             for k, eq in enumerate(self.run.targets(self.picking)):
                 if self.pick_row(k).collidepoint(pos):
@@ -423,7 +423,7 @@ class StoreScene(Scene):
         this contract), then the BUY offer if there is one."""
         level = self.run.level + 1
         parts, warn = [], False
-        for s, stock in nxt.feeds.items():
+        for s in nxt.feeds:
             label = s
             if s in nxt.dirty():
                 label += f" ({nxt.dirty()[s]})"
@@ -598,7 +598,7 @@ class StoreScene(Scene):
             widgets.draw_text(
                 surface, self.small, (rect.right - pad, y), stat.text, theme.VALUE_TEXT, "topright"
             )
-            text, sign = delta_text(stat, best)
+            _text, sign = delta_text(stat, best)
             tone = theme.OK if sign > 0 else theme.ALARM if sign < 0 else theme.RARITY[eq.rarity]
             bar = pygame.Rect(rect.x + pad, y + 14, rect.width - 2 * pad, 5)
             widgets.draw_bar(surface, bar, stat.value / stat.scale, tone)
@@ -652,7 +652,7 @@ class StoreScene(Scene):
             )
             y += 14
 
-    def draw_bonus(self, surface):
+    def draw_bonus(self, surface):  # noqa: C901 - complexity debt, see CONTRIBUTING.md
         """The bonus contract card: the last contract again, harder; or how it went."""
         run, rect = self.run, BONUS
         bonus, result = run.bonus, run.bonus_result

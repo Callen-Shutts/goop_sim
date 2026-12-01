@@ -18,7 +18,7 @@ is not squeezed to fit the screen):
 Units with no pipes are parked in a row above the plant.
 """
 
-from itertools import combinations
+from itertools import combinations, pairwise
 
 from goop_sim.sim.equipment import Equipment, Feed, Outlet
 from goop_sim.sim.network import Network, Port
@@ -210,7 +210,7 @@ def _wrap(columns, xs, widths, y, forward, back, layer, aspect) -> list[tuple[fl
     return shift
 
 
-def tidy(
+def tidy(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
     net: Network, origin: tuple[int, int] = (80, 360), aspect: float | None = None
 ) -> dict[Equipment, tuple[int, int]]:
     """New centers for every placed unit (FEED, PRODUCT and WASTE included), with FEED's center
@@ -243,7 +243,7 @@ def tidy(
             ins[lane], outs[lane] = [], []
             chain.append(lane)
         chain.append(b)
-        for u, v in zip(chain, chain[1:]):
+        for u, v in pairwise(chain):
             du = _port_dy(pipe.out) if u is a else 0
             dv = _port_dy(pipe.into) if v is b else 0
             ins[v].append((u, du, dv))

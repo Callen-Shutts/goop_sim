@@ -146,7 +146,7 @@ def test_catalyst_refresh_raises_conversion_and_caps():
     assert r.conversion == pytest.approx(0.75)
     r.conversion = 0.97
     assert not up.fits(r)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="does not fit"):
         up.apply(r)
 
 
@@ -339,7 +339,7 @@ def test_the_fix_is_the_cheapest_that_works_and_never_strands_the_plant():
         ).purity_unmet  # purities are capped to this
         item, reserve = fixing_item(random.Random(seed), run.chem, Namer(), 2, unmet, have, contract, kit, 2)
         assert len(reserve) <= 2
-        assert not solver.solve(have + [item] + reserve, run.chem, contract, first=True).purity_unmet
+        assert not solver.solve([*have, item, *reserve], run.chem, contract, first=True).purity_unmet
 
 
 def test_prices_rise_with_level():
@@ -378,7 +378,7 @@ def test_flash_drum_is_a_cheap_three_stage_column_on_the_run_ladder():
     assert archetype_of(drum).title == "Flash drum"
     assert PART["flash"].price < min(price_of(build("column.sharp", r)) for r in RARITIES)
     tray = Separator("T", props=run.chem.props, stages=14, cut=drum.cut)
-    light, heavy = drum.keys
+    light, _heavy = drum.keys
     assert drum.top[light] < tray.top[light]  # rough: the keys split worse than on a tray column
 
 

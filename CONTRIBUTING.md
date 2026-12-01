@@ -80,15 +80,19 @@ Functions over complexity 15, to split when next touched (Phase 3 starts with `h
 
 | Function | Complexity |
 |---|---|
-| `scenes/play.py` `PlayScene.handle_event` | 34 |
-| `content/solver.py` `build` | 21 |
-| `content/solver.py` `_trains_for` | 20 |
-| `ui/layout.py` `tidy` | 19 |
+| `scenes/play.py` `PlayScene.handle_event` | 35 |
+| `content/solver.py` `build` | 29 |
+| `content/solver.py` `_trains_for` | 25 |
+| `ui/layout.py` `tidy` | 24 |
+| `ui/widgets.py` `draw_equipment` | 21 |
+| `ui/widgets.py` `_details` | 20 |
 | `content/solver.py` `solve` | 18 |
+| `scenes/store.py` `StoreScene.on_click` | 18 |
 | `sim/equipment.py` `Reactor.steady_out` | 17 |
+| `sim/network.py` `Network.step` | 17 |
 | `sim/network.py` `Network._inline_order` | 17 |
-| `ui/widgets.py` `draw_equipment` | 17 |
-| `ui/widgets.py` `_details` | 16 |
+| `ui/widgets.py` `draw_body` | 17 |
+| `scenes/store.py` `StoreScene.draw_bonus` | 16 |
 
 ## Tests and coverage
 

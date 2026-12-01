@@ -61,7 +61,7 @@ def tell_player(path: Path | None) -> None:
 
             ctypes.windll.user32.MessageBoxW(None, message, "Goop Sim crashed", 0x10)  # MB_ICONERROR
             return
-        except Exception:
+        except Exception:  # noqa: S110 - no dialog available: fall back to stderr below
             pass
     if sys.stderr is not None:
-        print(message, file=sys.stderr)
+        print(message, file=sys.stderr)  # noqa: T201 - the last resort when no dialog can show

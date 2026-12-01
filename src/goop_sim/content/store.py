@@ -190,15 +190,15 @@ def fixing_item(
     reactions = solver.needed_reactions(chem, [order.species])
 
     def fixes(cand) -> bool:
-        return order not in solver.solve(owned + [cand], chem, contract, first=True).purity_unmet
+        return order not in solver.solve([*owned, cand], chem, contract, first=True).purity_unmet
 
     def reserve_after(cand, pool):
         """Backstops to keep in reserve if `cand` is bought, or None if it would strand the plant."""
         if not pool:
-            return [] if _reaches_all(owned + [cand], chem, contract) else None
+            return [] if _reaches_all([*owned, cand], chem, contract) else None
         k = min(slots_after, len(pool))
         for combo in combinations(pool, k):
-            if _reaches_all(owned + [cand] + list(combo), chem, contract):
+            if _reaches_all([*owned, cand, *list(combo)], chem, contract):
                 return list(combo)
         return None
 
@@ -309,7 +309,7 @@ def _fill(
     separately: RunState tops up the contract's feed (see RunState.ensure_feed)."""
     have = list(owned)
     reserve = list(kit)
-    keys = [k for k in taken]  # upgrade types already on the row
+    keys = list(taken)  # upgrade types already on the row
     out = []
     unit_slots = [i for i, s in enumerate(slots) if s == "unit"]
     for i, slot in enumerate(slots):

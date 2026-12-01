@@ -200,7 +200,7 @@ class Network:
 
     # -- flow -------------------------------------------------------------
 
-    def step(self, dt: float) -> None:
+    def step(self, dt: float) -> None:  # noqa: C901 - complexity debt, see CONTRIBUTING.md
         """Advance `dt` simulated seconds.
 
         Pumps on a feed or tank draw first. Then every inline unit (pump, reactor, column,
@@ -255,7 +255,7 @@ class Network:
             if stream.total() > 1e-9 or isinstance(eq, Reactor):
                 self._process(eq, stream)
 
-    def _inline_order(self) -> tuple[list[Equipment], set[Pipe]]:
+    def _inline_order(self) -> tuple[list[Equipment], set[Pipe]]:  # noqa: C901 - complexity debt, see CONTRIBUTING.md
         """Inline units upstream-first, and the recycle pipes between them.
 
         Recycle pipes are the ones that close a loop, found by a depth-first search that starts

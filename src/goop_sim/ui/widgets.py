@@ -1,5 +1,6 @@
 """Drawing for the dark HMI look: shaded vessels, colored pipes with moving flow, value boxes, icons."""
 
+import itertools
 import math
 
 import pygame
@@ -147,7 +148,7 @@ def _slice(points, lengths, total, f0, f1):
     """Points of the polyline between fractions f0 and f1 of its length."""
     d0, d1 = f0 * total, f1 * total
     out, run = [], 0.0
-    for (a, b), seg in zip(zip(points, points[1:]), lengths):
+    for (a, b), seg in zip(itertools.pairwise(points), lengths):
         if seg <= 0:
             continue
         lo, hi = max(d0, run), min(d1, run + seg)
@@ -170,7 +171,7 @@ def draw_pipe(surface, points, fill, flow_gpm: float, t: float, highlight=False)
     for p in points:
         pygame.draw.circle(surface, wall, p, 5)
     pygame.draw.lines(surface, theme.PIPE_EMPTY, False, points, 6)
-    lengths = [pygame.Vector2(a).distance_to(b) for a, b in zip(points, points[1:])]
+    lengths = [pygame.Vector2(a).distance_to(b) for a, b in itertools.pairwise(points)]
     total = sum(lengths)
     if total <= 0 or not fill:
         return
@@ -187,7 +188,7 @@ def draw_pipe(surface, points, fill, flow_gpm: float, t: float, highlight=False)
     speed = 25 + min(flow_gpm, 800) / 5  # px per second
     d = (t * speed) % spacing
     run = 0.0
-    for (a, b), length in zip(zip(points, points[1:]), lengths):
+    for (a, b), length in zip(itertools.pairwise(points), lengths):
         av, bv = pygame.Vector2(a), pygame.Vector2(b)
         while length > 0 and d <= length and run + d <= filled:
             at = run + d
@@ -204,12 +205,12 @@ def color_at(points, fill, point):
     """Color of the liquid at `point` (one of `points`) along a pipe drawn through `points`, or
     None where that part of the pipe is still empty."""
     run, at = 0.0, None
-    for a, b in zip(points, points[1:]):
+    for a, b in itertools.pairwise(points):
         if a == point:
             at = run
             break
         run += pygame.Vector2(a).distance_to(b)
-    total = sum(pygame.Vector2(a).distance_to(b) for a, b in zip(points, points[1:]))
+    total = sum(pygame.Vector2(a).distance_to(b) for a, b in itertools.pairwise(points))
     if at is None or total <= 0:
         return None
     f = at / total
@@ -262,7 +263,7 @@ def _tag_points(rect):
     ]
 
 
-def draw_body(surface, eq: Equipment, rect: pygame.Rect, font=None):
+def draw_body(surface, eq: Equipment, rect: pygame.Rect, font=None):  # noqa: C901 - complexity debt, see CONTRIBUTING.md
     """The equipment's symbol inside `rect`. Used full size on the canvas and tiny for icons."""
     small = rect.height < 50
     if isinstance(eq, Tank):
@@ -395,7 +396,7 @@ def draw_upgrade_badge(surface, font, rect: pygame.Rect, count: int) -> None:
     surface.blit(img, img.get_rect(center=badge.center))
 
 
-def draw_equipment(
+def draw_equipment(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
     surface, font, eq: Equipment, pos=None, ports=True, highlight=None, selected=False, spec=None
 ):
     rect = rect_of(eq, pos)
@@ -564,7 +565,7 @@ def details(eq: Equipment) -> list[str]:
     return lines
 
 
-def _details(eq: Equipment) -> list[str]:
+def _details(eq: Equipment) -> list[str]:  # noqa: C901 - complexity debt, see CONTRIBUTING.md
     if isinstance(eq, Pump):
         state = "RUNNING" if eq.running else "STOPPED"
         return [

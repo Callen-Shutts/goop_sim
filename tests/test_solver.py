@@ -136,9 +136,7 @@ def test_fine_split_reaches_small_fractions_with_5_percent_splitters():
     plan = solver.solve([r1, r2], chem, contract([Order("C", 100, 0.3)], {"A": 15_000}))
     built = solver.build(plan, chem, contract([Order("C", 100, 0.3)], {"A": 15_000}))
     for sp in built.splitters:
-        assert round(sp.ratio / solver.SPLIT_STEP, 6) == int(
-            round(sp.ratio / solver.SPLIT_STEP)
-        )  # 5% steps only
+        assert round(sp.ratio / solver.SPLIT_STEP, 6) == round(sp.ratio / solver.SPLIT_STEP)  # 5% steps only
     ratios = {round(a * b, 4) for a in [i / 20 for i in range(21)] for b in [i / 20 for i in range(21)]}
     assert 0.0225 in ratios and 0.0025 in ratios
 

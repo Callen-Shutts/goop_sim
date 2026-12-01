@@ -37,7 +37,8 @@ class RunState:
     """
 
     def __init__(self, seed: int | None = None):
-        self.seed = seed if seed is not None else random.randrange(2**31)
+        # A new run's seed is meant to be unpredictable; everything after it comes from self.rng.
+        self.seed = seed if seed is not None else random.randrange(2**31)  # noqa: TID251
         self.rng = random.Random(self.seed)
         self.chem = generate_chemistry(self.rng)
         self.namer = Namer()
@@ -170,7 +171,7 @@ class RunState:
         for eq in self.net.equipment + self.inventory:
             eq.reset()
         c = self.contract
-        for name, fixture in self.feeds.items():
+        for fixture in self.feeds.values():
             fixture.restock(None)
         for s, stock in c.feeds.items():
             self.feeds[feed_name(s)].restock(stock)

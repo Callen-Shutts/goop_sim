@@ -1,3 +1,4 @@
+import itertools
 import math
 
 import pygame
@@ -167,7 +168,7 @@ def _channel(upper, lower, x_lo: int, x_hi: int, obstacles) -> int | None:
 def _segments(points):
     """Split into (vertical, horizontal) lists of (fixed coord, lo, hi)."""
     vert, horiz = [], []
-    for (ax, ay), (bx, by) in zip(points, points[1:]):
+    for (ax, ay), (bx, by) in itertools.pairwise(points):
         if ax == bx and ay != by:
             vert.append((ax, min(ay, by), max(ay, by)))
         elif ay == by and ax != bx:
@@ -221,13 +222,13 @@ def route_pipes(pipes: list[Pipe], obstacles=()) -> dict[Pipe, tuple[list, list]
     base = lay_out_pipes(pipes, obstacles=obstacles)
     verticals = []
     for pipe, pts in base.items():
-        for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+        for (x1, y1), (x2, y2) in itertools.pairwise(pts):
             if x1 == x2 and y1 != y2:
                 verticals.append((pipe, x1, min(y1, y2), max(y1, y2)))
     routes = {}
     for pipe, pts in base.items():
         path, hops = [pts[0]], []
-        for a, b in zip(pts, pts[1:]):
+        for a, b in itertools.pairwise(pts):
             if a[1] == b[1] and a[0] != b[0]:
                 y = a[1]
                 lo, hi = sorted((a[0], b[0]))

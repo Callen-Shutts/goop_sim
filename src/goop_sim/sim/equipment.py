@@ -212,7 +212,7 @@ class Reactor(Equipment):
         if self.side:
             self.side.apply(stream, self.side_conversion)
 
-    def steady_out(self, inflow: Stream, gpm: float = 0.0) -> Stream:
+    def steady_out(self, inflow: Stream, gpm: float = 0.0) -> Stream:  # noqa: C901 - complexity debt, see CONTRIBUTING.md
         """What leaves per unit of `inflow` once `run` has settled at a steady flow.
 
         In the vessel the reactions act on the content (= the outlet composition), not on what

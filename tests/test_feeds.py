@@ -137,7 +137,7 @@ def test_the_solver_builds_one_pump_per_raw_feed():
     chem = generate_chemistry(rng)
     hand = starting_hand(rng, chem, Namer())
     c = hand_contract([Order(chem.target(1), 800, 0.6)], raw_feeds(chem, 15_000))
-    plan, built, need = solver.prepare(hand, chem, c)
+    _plan, built, need = solver.prepare(hand, chem, c)
     assert built is not None and set(built.pumps) == {"A", "B"}
     for s, pump in built.pumps.items():
         assert built.net.pipe_at(Port(pump, "in")).out.equipment is built.feeds[s]
