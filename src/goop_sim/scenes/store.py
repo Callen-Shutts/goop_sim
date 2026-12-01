@@ -72,6 +72,7 @@ class StoreScene(Scene):
         self.sell_armed = None  # inventory unit clicked once; a second click sells it
         self.bonus_armed = False  # PLAY BONUS clicked once; a second click starts it
         self.sell_scroll = 0
+        self.guide = None  # the tutorial's store guidance (scenes/tutorial.Guide), drawn on top
         theme.set_species(run.chem.species, run.chem.waste)
         run.schedule_bonus()
         if run.bonus_result == "won" and run.bonus_payout:
@@ -80,6 +81,8 @@ class StoreScene(Scene):
             self.say(f"Bonus contract failed: -${run.bonus.forfeit:,}.", ok=False)
 
     def update(self, dt: float) -> None:
+        if self.guide is not None:
+            self.guide.update(dt)
         self.run.settle_feed()  # the next contract's feed is sized in the background
         self.run.settle_bonus()  # and so is the bonus contract's
 
@@ -149,6 +152,8 @@ class StoreScene(Scene):
         self.flash, self.flash_ok = text, ok
 
     def handle_event(self, event):
+        if self.guide is not None and not self.picking and self.guide.handle_event(event):
+            return
         if event.type == pygame.MOUSEMOTION:
             self.mouse = event.pos
         elif event.type == pygame.MOUSEWHEEL and SELL.collidepoint(self.mouse):
@@ -170,8 +175,8 @@ class StoreScene(Scene):
         self.bonus_armed = False
         return busy
 
-    def scene_record(self) -> dict:
-        return {"scene": "store"}
+    def scene_record(self) -> dict | None:
+        return None if self.run.tutorial else {"scene": "store"}
 
     def saved(self) -> None:
         """Autosave after anything that spends or earns money, so quitting can't undo a reroll."""
@@ -213,7 +218,9 @@ class StoreScene(Scene):
                         return
             return
         self.sell_armed = None
-        if self.reroll_rect().collidepoint(pos):
+        if self.reroll_rect().collidepoint(pos) and self.run.tutorial:
+            self.say("Rerolls are off in the tutorial.", ok=False)
+        elif self.reroll_rect().collidepoint(pos):
             if self.run.reroll():
                 kept = next((o for o in self.run.offers if o.locked), None)
                 self.say("New stock." + (f" Kept {kept.title}." if kept else ""))
@@ -231,6 +238,9 @@ class StoreScene(Scene):
             return
         if offer.price > self.run.money:
             self.say(f"Not enough money for {offer.title} (${offer.price:,}).", ok=False)
+            return
+        if self.run.tutorial and not offer.needed and any(o.needed and not o.sold for o in self.run.offers):
+            self.say("Tutorial: buy the NEEDED card first.", ok=False)
             return
         if offer.is_upgrade:
             if not self.run.targets(offer):
@@ -268,6 +278,9 @@ class StoreScene(Scene):
         run = self.run
         if run.bonus is None or run.bonus_result or run.bonus_pending:
             return
+        if run.tutorial:
+            self.say("Bonus contracts are for real runs.", ok=False)
+            return
         if not self.bonus_armed:
             self.bonus_armed = True
             self.say(f"Click again to play the bonus contract. Failing it costs ${run.bonus.forfeit:,}.")
@@ -281,6 +294,9 @@ class StoreScene(Scene):
     def leave(self):
         from goop_sim.scenes.play import PlayScene
 
+        if self.run.tutorial:
+            self.game.new_run()  # the tutorial ends here
+            return
         self.run.advance(self.grant)
         self.game.change_scene(PlayScene(self.game, self.run))
 
@@ -290,7 +306,8 @@ class StoreScene(Scene):
         run = self.run
         surface.fill(theme.BACKGROUND)
         pygame.draw.rect(surface, theme.PANEL, (0, 0, W, TOP))
-        widgets.draw_text(surface, self.mid, (14, TOP // 2), f"CONTRACT {run.level} COMPLETE", theme.OK, "midleft")
+        title = "TUTORIAL CONTRACT COMPLETE" if run.tutorial else f"CONTRACT {run.level} COMPLETE"
+        widgets.draw_text(surface, self.mid, (14, TOP // 2), title, theme.OK, "midleft")
         widgets.draw_text(surface, self.mid, (W - 14, TOP // 2), f"${run.money:,}", theme.WARN, "midright")
         if self.flash:
             text = widgets.fit_text(self.font, self.flash, W - 560)
@@ -309,11 +326,14 @@ class StoreScene(Scene):
         locked = any(o.locked for o in run.offers)
         label = f"REROLL  ${run.reroll_cost}" + ("  (KEEPS LOCKED)" if locked else "")
         widgets.draw_button(surface, self.mid, self.reroll_rect(), label, theme.KEY if can_reroll else theme.KEY_DISABLED)
-        widgets.draw_button(surface, self.mid, self.continue_rect(), "NEXT CONTRACT  [ENTER]", theme.KEY_ACTIVE)
+        leave = "START A RUN  [ENTER]" if run.tutorial else "NEXT CONTRACT  [ENTER]"
+        widgets.draw_button(surface, self.mid, self.continue_rect(), leave, theme.KEY_ACTIVE)
         widgets.draw_button(surface, self.mid, self.menu_rect(), "MENU  [ESC]", theme.KEY)
 
         if self.picking:
             self.draw_picker(surface)
+        elif self.guide is not None:
+            self.guide.draw(surface)
 
     def draw_payout(self, surface):
         pay = self.run.last_payout

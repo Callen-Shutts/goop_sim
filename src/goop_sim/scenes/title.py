@@ -1,4 +1,4 @@
-"""The title screen: CONTINUE, NEW GAME (with an optional seed), LOAD, QUIT."""
+"""The title screen: CONTINUE, NEW GAME (with an optional seed), TUTORIAL, LOAD, QUIT."""
 
 import random
 
@@ -11,7 +11,7 @@ from goop_sim.scenes.slots import ROW_W, SlotList
 from goop_sim.ui import theme, widgets
 
 BUTTON_W, BUTTON_H, BUTTON_GAP = 440, 50, 12
-MAIN = (("CONTINUE", "continue"), ("NEW GAME", "new"), ("LOAD", "load"), ("QUIT", "quit"))
+MAIN = (("CONTINUE", "continue"), ("NEW GAME", "new"), ("TUTORIAL", "tutorial"), ("LOAD", "load"), ("QUIT", "quit"))
 MAX_SEED = 2**31 - 1
 
 
@@ -93,6 +93,8 @@ class TitleScene(Scene):
                 self.refresh()
         elif action in ("new", "load"):
             self.open_page(action)
+        elif action == "tutorial":
+            self.game.start_tutorial()
         elif action == "quit":
             self.game.quit()
 
@@ -191,8 +193,12 @@ class TitleScene(Scene):
             rect = self.button_rect(i)
             usable = action != "continue" or self.latest is not None
             hover = rect.collidepoint(self.mouse) and usable
-            fill = theme.KEY_ACTIVE if action == "continue" and usable else theme.KEY if usable else theme.KEY_DISABLED
+            # The lit key is the likely next step: CONTINUE with a save, TUTORIAL before a first run.
+            lit = action == ("continue" if self.latest else "tutorial")
+            fill = theme.KEY_ACTIVE if lit and usable else theme.KEY if usable else theme.KEY_DISABLED
             text = label
+            if action == "tutorial":
+                text = "TUTORIAL  ·  LEARN THE BASICS" if self.latest is None else label
             if action == "continue" and self.latest:
                 text = f"CONTINUE  ·  {self.latest.summary}"
             widgets.draw_button(surface, self.mid, rect, text,

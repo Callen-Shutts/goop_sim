@@ -166,7 +166,8 @@ def test_prefs_round_trip_and_bad_file():
     assert prefs.load() == prefs.DEFAULTS
     prefs.save(ui_scale=1.5)
     prefs.save(fullscreen=False)
-    assert prefs.load() == {"ui_scale": 1.5, "fullscreen": False}
+    prefs.save(tutorial_seen=True)
+    assert prefs.load() == {"ui_scale": 1.5, "fullscreen": False, "tutorial_seen": True}
     prefs.save(ui_scale=None)
     assert prefs.load()["ui_scale"] is None
     prefs.path().write_text("{broken", encoding="utf-8")

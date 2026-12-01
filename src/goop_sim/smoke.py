@@ -38,6 +38,8 @@ def run(frames: int = 60) -> None:
         game = Game(fullscreen=False, title=True)
         try:
             _frames(game, frames)  # title screen
+            game.start_tutorial()
+            _frames(game, frames)  # the tutorial and its guide
             game.new_run(SMOKE_SEED)
             _frames(game, frames)  # the plant
             game.change_scene(StoreScene(game, game.run_state))

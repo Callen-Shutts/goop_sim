@@ -38,7 +38,7 @@ def main(argv: list[str] | None = None) -> None:
 
     from goop_sim.game import Game
 
-    title = not (args.new or args.seed is not None)
+    title = False if (args.new or args.seed is not None) else None  # None: title screen, or the tutorial on a first launch
     try:
         Game(seed=args.seed, fullscreen=False if args.windowed else None, title=title).run()
     except Exception as exc:

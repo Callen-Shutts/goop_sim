@@ -35,16 +35,24 @@ class RunState:
     """
 
     def __init__(self, seed: int | None = None):
+        self._setup(seed)
+        self._deal_first()
+
+    def _setup(self, seed: int | None, chem=None, deal: bool = True) -> None:
+        """Everything a run starts with but its first contract: the chemistry (rolled unless
+        given), an empty plant with its WASTE outlet, the dealt hand (unless `deal` is False),
+        money and store state. The tutorial (run/tutorial.py) builds its run from this too."""
         self.seed = seed if seed is not None else random.randrange(2**31)
         self.rng = random.Random(self.seed)
-        self.chem = generate_chemistry(self.rng)
+        self.chem = chem if chem is not None else generate_chemistry(self.rng)
+        self.tutorial = False  # the guided tutorial run: never saved, ends back at the title screen
         self.namer = Namer()
         self.net = Network()
         self.feeds: dict[str, Feed] = {}  # inlet name -> fixture: FEED A, FEED B, BUY C ... (added as contracts bring them)
         self.products: list[Outlet] = []  # one PRODUCT outlet per order; more are added as contracts grow
         self.waste = Outlet("WASTE", n_in=3)
         self.net.add(self.waste)
-        self.inventory: list[Equipment] = starting_hand(self.rng, self.chem, self.namer)
+        self.inventory: list[Equipment] = starting_hand(self.rng, self.chem, self.namer) if deal else []
         self.money = START_MONEY
         self.earned = 0
         self.level = 1
@@ -63,6 +71,9 @@ class RunState:
         self.bonus_payout: Payout | None = None
         self.in_bonus = False
         self._bonus_job: dict | None = None
+
+    def _deal_first(self) -> None:
+        """Roll contract 1 and make sure the dealt hand can beat it, then start it."""
         first = make_contract(self.level, self.chem, self.rng)
         # No store before contract 1: if the dealt hand can't reach its purity, deal what can
         # (more stages, a decanter, a better reactor); failing that, ask only for what it reaches.
@@ -92,7 +103,7 @@ class RunState:
 
     def __setstate__(self, state: dict) -> None:
         self.__dict__.update(state)
-        for key, value in (("bonus", None), ("bonus_ready", False), ("bonus_result", None), ("bonus_payout", None), ("in_bonus", False), ("_bonus_job", None)):
+        for key, value in (("bonus", None), ("bonus_ready", False), ("bonus_result", None), ("bonus_payout", None), ("in_bonus", False), ("_bonus_job", None), ("tutorial", False)):
             self.__dict__.setdefault(key, value)
         # Saves from before reactions kept volume made 1 product per extent (2A + 3C -> D). Fix
         # the chain in place: reactors share these Reaction objects, so they are fixed too.

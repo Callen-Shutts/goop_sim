@@ -32,8 +32,9 @@ _POS_EVENTS = (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)
 
 
 class Game:
-    """Owns the window and the current scene. Starts on the title screen unless given a seed (or
-    `title=False`), which goes straight into a new run."""
+    """Owns the window and the current scene. With a seed (or `title=False`) it goes straight
+    into a new run; `title=True` starts on the title screen; by default (`title=None`, no seed)
+    the very first launch opens the tutorial (see `first_launch`) and later ones the title screen."""
 
     def __init__(self, seed: int | None = None, fullscreen: bool | None = None, title: bool | None = None):
         pygame.init()
@@ -51,10 +52,18 @@ class Game:
         self.overlay = None  # the pause menu, drawn over the scene and given its events
         self.since_autosave = 0.0
         self.apply_size()
-        if title if title is not None else seed is None:
-            self.to_title()
-        else:
+        if title is False or (title is None and seed is not None):
             self.new_run(seed)
+        elif title is None and self.first_launch(saved):
+            self.start_tutorial()
+        else:
+            self.to_title()
+
+    @staticmethod
+    def first_launch(saved_prefs: dict) -> bool:
+        """Never started the tutorial and has no saves at all: a new player. Someone with saves
+        from before the tutorial existed isn't sent into it."""
+        return not saved_prefs.get("tutorial_seen") and all(info.status == "empty" for info in saves.list_slots())
 
     # -- window -----------------------------------------------------------
 
@@ -133,6 +142,18 @@ class Game:
     def new_run(self, seed: int | None = None) -> None:
         self.run_state = RunState(seed)
         self.change_scene(PlayScene(self, self.run_state))
+
+    def start_tutorial(self) -> None:
+        """The guided tutorial mission (run/tutorial.py, scenes/tutorial.py). It is never saved,
+        so it leaves the autosave and the save slots alone."""
+        from goop_sim.run.tutorial import tutorial_run
+        from goop_sim.scenes.tutorial import Guide
+
+        prefs.save(tutorial_seen=True)  # started once: later launches open the title screen
+        self.run_state = tutorial_run()
+        scene = PlayScene(self, self.run_state)
+        scene.guide = Guide(scene)
+        self.change_scene(scene)
 
     def change_scene(self, scene) -> None:
         """Show `scene`. Entering a run's screen (a contract starting, the store opening, a run

@@ -1,5 +1,6 @@
 """Player preferences kept between launches (settings.json in the game's data folder): the UI
-scale and whether the game starts fullscreen. No pygame here."""
+scale, whether the game starts fullscreen, and whether the tutorial has been started (the first
+launch opens it). No pygame here."""
 
 import json
 import os
@@ -7,7 +8,7 @@ import os
 from goop_sim import settings
 from goop_sim.run.saves import data_dir
 
-DEFAULTS = {"ui_scale": settings.UI_SCALE, "fullscreen": settings.FULLSCREEN}
+DEFAULTS = {"ui_scale": settings.UI_SCALE, "fullscreen": settings.FULLSCREEN, "tutorial_seen": False}
 
 
 def path():
@@ -26,8 +27,9 @@ def load() -> dict:
         if scale is None or isinstance(scale, (int, float)):
             lo, hi = settings.UI_SCALE_RANGE
             prefs["ui_scale"] = None if scale is None else min(hi, max(lo, float(scale)))
-        if isinstance(saved.get("fullscreen"), bool):
-            prefs["fullscreen"] = saved["fullscreen"]
+        for key in ("fullscreen", "tutorial_seen"):
+            if isinstance(saved.get(key), bool):
+                prefs[key] = saved[key]
     return prefs
 
 

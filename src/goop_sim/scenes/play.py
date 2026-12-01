@@ -104,6 +104,8 @@ class PlayScene(Scene):
         self.pan = None  # {"start", "cam", "moved"} while dragging the view
         self.sell_mode = False  # parts row SELL toggle: clicking an inventory card sells it
         self.toast = ("", True, 0.0)  # (message, ok, time left) shown over the inventory
+        self.guide = None  # the tutorial's step-by-step guidance (scenes/tutorial.Guide), drawn on top
+        self.key_rects: dict[str, pygame.Rect] = {}  # softkey name -> rect, from the last draw
         self.grid = self._make_grid()
         self._view = None
         self.place_fixtures()
@@ -327,7 +329,9 @@ class PlayScene(Scene):
 
     def scene_record(self) -> dict | None:
         """What a save keeps of this screen. Once the contract is paid the run belongs to the
-        store (loading must not pay it again); a run that is over isn't saved."""
+        store (loading must not pay it again); a run that is over isn't saved, nor is the tutorial."""
+        if self.run.tutorial:
+            return None
         if self.result:
             if self.result["kind"] in ("met", "bonus_failed"):
                 return {"scene": "store"}
@@ -427,6 +431,9 @@ class PlayScene(Scene):
         self.say(f"Bought {eq.name} {part.title.lower()} for ${part.price}.")
 
     def toggle_sell(self) -> None:
+        if self.run.tutorial:
+            self.say("No selling in the tutorial: you need every card.", ok=False)
+            return
         self.sell_mode = not self.sell_mode
         if self.sell_mode:
             self.say("Sell mode: click an inventory card to sell it for 50%.")
@@ -445,6 +452,9 @@ class PlayScene(Scene):
 
     def show_result(self, kind):
         run, c = self.run, self.run.contract
+        if kind == "met" and run.tutorial:
+            self.show_tutorial_done()
+            return
         if kind == "met":
             if run.in_bonus:
                 pay = run.complete_bonus()
@@ -475,7 +485,10 @@ class PlayScene(Scene):
         empty = [name for name, f in run.feeds.items() if f.stocked_gal > 0 and not f.price and f.stock.total() < 1.0]
         if empty:
             lines.append(f"RAN DRY: {', '.join(empty)}")
-        if run.restarts_left > 0:
+        if run.tutorial:
+            title, button = "OUT OF FEED", "TRY AGAIN"
+            lines.append("Check the pipes and the column, then try again: the feed is restocked.")
+        elif run.restarts_left > 0:
             title, button = "OUT OF FEED", f"RESTART CONTRACT ({run.restarts_left} LEFT)"
             lines.append("Restart restocks feed and empties the plant.")
         elif run.in_bonus:
@@ -493,8 +506,33 @@ class PlayScene(Scene):
             self.result["alt"] = "MAIN MENU"
         self.running = False
 
+    def show_tutorial_done(self):
+        """The tutorial contract is met: what it pays, then on to the tutorial's store."""
+        run = self.run
+        pay = run.preview_payout()
+        lines = [
+            f"DELIVERED {run.contract.orders[0].summary}",
+            "BASE PAY".ljust(32) + f"${pay.base:>7,.0f}",
+            f"PURITY BONUS ({pay.avg_purity:.1%} avg)".ljust(32) + f"+${pay.purity_bonus:>6,.0f}",
+            "OFF-SPEC, SPILL, STEAM".ljust(32) + f"-${pay.offspec_fee + pay.spill_fee + pay.steam_fee:>6,.0f}",
+            "PAID".ljust(32) + f"${pay.total:>7,}",
+            "",
+            "Next: the store, where your pay buys equipment.",
+        ]
+        self.result = {"kind": "tutorial_done", "title": "CONTRACT COMPLETE", "lines": lines, "button": "GO TO STORE", "alt": "MAIN MENU"}
+        self.running = False
+
     def on_continue(self):
-        if self.result["kind"] in ("met", "bonus_failed"):
+        if self.result["kind"] == "tutorial_done":
+            from goop_sim.run.tutorial import tutorial_store
+            from goop_sim.scenes.store import StoreScene
+            from goop_sim.scenes.tutorial import Guide
+
+            tutorial_store(self.run)
+            scene = StoreScene(self.game, self.run)
+            scene.guide = Guide(scene)
+            self.game.change_scene(scene)
+        elif self.result["kind"] in ("met", "bonus_failed"):
             from goop_sim.scenes.store import StoreScene
 
             self.game.change_scene(StoreScene(self.game, self.run))
@@ -511,6 +549,8 @@ class PlayScene(Scene):
     # -- input -------------------------------------------------------------
 
     def handle_event(self, event):
+        if self.guide is not None and not self.result and self.guide.handle_event(event):
+            return
         if event.type == pygame.MOUSEMOTION:
             self.mouse = event.pos
             self.on_motion(event.pos)
@@ -710,6 +750,8 @@ class PlayScene(Scene):
         text, ok, left = self.toast
         if left > 0:
             self.toast = (text, ok, left - dt)
+        if self.guide is not None:
+            self.guide.update(dt)
         if self.result or not self.running:
             return
         sim_dt = dt * SIM_SPEED * self.speed
@@ -764,6 +806,8 @@ class PlayScene(Scene):
         if d and d["moved"] and d["from_inventory"] and not self.in_canvas(d["pos"]):
             widgets.draw_equipment(surface, self.font, d["eq"], pos=d["pos"], ports=False)
 
+        if self.guide is not None and not self.result:
+            self.guide.draw(surface)
         if self.result:
             self.draw_result(surface)
         elif not self.drag and not self.slider and not self.pan:
@@ -847,8 +891,8 @@ class PlayScene(Scene):
         run, c = self.run, self.run.contract
         pygame.draw.rect(surface, theme.PANEL, (0, 0, W, CANVAS_TOP))
         pygame.draw.line(surface, theme.PANEL_EDGE, (0, CANVAS_TOP - 1), (W, CANVAS_TOP - 1))
-        label = "BONUS" if run.in_bonus else f"CONTRACT {run.level}"
-        widgets.draw_text(surface, self.mid, (14, CANVAS_TOP // 2), label, theme.WARN if run.in_bonus else theme.TAG_TEXT, "midleft")
+        label = "TUTORIAL" if run.tutorial else "BONUS" if run.in_bonus else f"CONTRACT {run.level}"
+        widgets.draw_text(surface, self.mid, (14, CANVAS_TOP // 2), label, theme.WARN if run.in_bonus or run.tutorial else theme.TAG_TEXT, "midleft")
         # One block per order: product and purity spec, progress bar, gallons on-spec so far.
         x = 130
         width = 250 if len(c.orders) > 1 else 420
@@ -1090,25 +1134,22 @@ class PlayScene(Scene):
         pygame.draw.rect(surface, theme.PANEL, (0, top, W, H - top))
         pygame.draw.line(surface, theme.PANEL_EDGE, (0, top), (W, top))
         x = 8
+        restart = "RESTART" if self.run.tutorial else f"RESTART ({self.run.restarts_left})"
         keys = [
-            ("MENU [ESC]", self.game.open_menu, theme.KEY, 96),
-            ("PAUSE  [SPACE]" if self.running else "RUN  [SPACE]", self.toggle_run, theme.KEY_ACTIVE if self.running else theme.KEY, 160),
-            (f"SPEED {self.speed}x  [F]", self.cycle_speed, theme.KEY, 130),
-            (
-                f"RESTART ({self.run.restarts_left})",
-                self.restart,
-                theme.KEY if self.run.restarts_left else theme.KEY_DISABLED,
-                140,
-            ),
-            ("UNDO ^Z", self.undo, theme.KEY if self.history.undo_stack else theme.KEY_DISABLED, 80),
-            ("REDO ^Y", self.redo, theme.KEY if self.history.redo_stack else theme.KEY_DISABLED, 80),
-            ("TIDY  [T]", self.tidy_up, theme.KEY, 90),
-            ("FIT  [H]", lambda: self.fit_view(max_zoom=1.0), theme.KEY, 80),
+            ("menu", "MENU [ESC]", self.game.open_menu, theme.KEY, 96),
+            ("run", "PAUSE  [SPACE]" if self.running else "RUN  [SPACE]", self.toggle_run, theme.KEY_ACTIVE if self.running else theme.KEY, 160),
+            ("speed", f"SPEED {self.speed}x  [F]", self.cycle_speed, theme.KEY, 130),
+            ("restart", restart, self.restart, theme.KEY if self.run.restarts_left else theme.KEY_DISABLED, 140),
+            ("undo", "UNDO ^Z", self.undo, theme.KEY if self.history.undo_stack else theme.KEY_DISABLED, 80),
+            ("redo", "REDO ^Y", self.redo, theme.KEY if self.history.redo_stack else theme.KEY_DISABLED, 80),
+            ("tidy", "TIDY  [T]", self.tidy_up, theme.KEY, 90),
+            ("fit", "FIT  [H]", lambda: self.fit_view(max_zoom=1.0), theme.KEY, 80),
         ]
-        for label, action, fill, width in keys:
+        for name, label, action, fill, width in keys:
             rect = pygame.Rect(x, top + 6, width, H - top - 12)
             widgets.draw_button(surface, self.font, rect, label, fill)
             self.controls.append((rect, lambda _p, a=action: a(), None))
+            self.key_rects[name] = rect
             x += width + 8
         state = "RUNNING" if self.running else "PAUSED"
         img = widgets.draw_text(surface, self.font, (x + 8, top + 14), state, theme.OK if self.running else theme.MUTED, "midleft")
@@ -1159,7 +1200,7 @@ class PlayScene(Scene):
         shade.fill(theme.OVERLAY_SHADE)
         surface.blit(shade, (0, 0))
         box = self.result_rect()
-        good = self.result["kind"] == "met"
+        good = self.result["kind"] in ("met", "tutorial_done")
         pygame.draw.rect(surface, theme.PANEL, box)
         pygame.draw.rect(surface, theme.OK if good else theme.ALARM, box, 2)
         widgets.draw_text(surface, self.big, (box.centerx, box.y + 32), self.result["title"], theme.OK if good else theme.ALARM)
