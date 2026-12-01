@@ -6,6 +6,7 @@ import pytest
 from goop_sim.content.archetypes import ARCHETYPES, CATALOG, RARITIES, archetype_of, make, rarity_weights, roll_rarity, sold
 from goop_sim.content.equipment import Namer, make_column, make_pump, make_reactor, make_tank, price_of
 from goop_sim.content.store import (
+    MARKUP,
     SALE_DISCOUNT,
     SLOTS,
     Offer,
@@ -226,29 +227,51 @@ def test_store_has_one_offer_per_slot_and_exactly_one_sale():
         sale = next(o for o in run.offers if o.sale)
         assert sale.price == round(sale.base_price * (1 - SALE_DISCOUNT) / 10) * 10 < sale.base_price
         for o in run.offers:
-            assert o.base_price == item_price(o.item) > 0
+            if o.needed:
+                assert o.markup == 1.0 and o.base_price == item_price(o.item, 2) > 0  # a fair must-buy
+            else:
+                lo, hi = MARKUP[o.rarity]
+                assert lo <= o.markup <= hi
+                assert o.base_price == item_price(o.item, 2, o.markup) > 0
 
 
-def test_slots_do_their_jobs():
+def test_rows_do_their_jobs():
+    """Top row: equipment (NEEDED fixes first, then one for the next contract, then anything);
+    bottom row: upgrades that fit something owned."""
     for seed in SEEDS:
         run = paid_run(seed)
-        contract, plant, wild = run.offers
-        wanted = {o.species for o in run.next_contract.orders}
-        item = contract.item
-        if contract.is_upgrade:
-            assert run.targets(contract)
-        elif isinstance(item, Reactor):
-            assert next(iter(item.reaction.products)) in wanted
-            assert item.reaction in run.chem.known(run.level + 1)
-        elif isinstance(item, Separator):  # a column (any cut) or a decanter
-            assert item.distills or isinstance(item, Decanter)
-        else:
-            assert isinstance(item, Pump)
-        if plant.needed:  # a second fix when one isn't enough for the contract
-            assert isinstance(plant.item, (Separator, Reactor)) and contract.needed
-        else:
-            assert plant.is_upgrade and run.targets(plant)
-        assert wild.needed or wild.rarity in ("uncommon", "rare")  # (a third fix when two aren't enough)
+        units, ups = run.offers[:3], run.offers[3:]
+        assert not any(o.is_upgrade for o in units)
+        needed = [o for o in units if o.needed]
+        assert units[: len(needed)] == needed  # fixes come first
+        for o in needed:
+            assert isinstance(o.item, (Separator, Reactor))
+        if len(needed) < 3:
+            item = units[len(needed)].item  # the contract-focused card
+            wanted = {o.species for o in run.next_contract.orders}
+            if isinstance(item, Reactor):
+                assert next(iter(item.reaction.products)) in wanted
+                assert item.reaction in run.chem.known(run.level + 1)
+            elif isinstance(item, Separator):  # a column (any cut) or a decanter
+                assert item.distills or isinstance(item, Decanter)
+            else:
+                assert isinstance(item, Pump)
+        for o in ups:
+            assert o.is_upgrade and run.targets(o) and not o.needed
+        keys = [o.item.key for o in ups]
+        assert len(set(keys)) == len(keys) or len(set(keys)) >= 2  # mostly different upgrades
+
+
+def test_markup_makes_commons_pricey_and_rares_sometimes_a_deal():
+    deals = {r: [] for r in RARITIES}
+    for seed in range(20):
+        run = paid_run(seed)
+        for o in run.offers:
+            if not o.needed:
+                deals[o.rarity].append(o.markup)
+    assert statistics.mean(deals["common"]) > 1.15
+    if deals["rare"]:
+        assert statistics.mean(deals["rare"]) < statistics.mean(deals["common"])
 
 
 def test_store_guarantees_a_fix_when_the_plant_cant_meet_the_next_contract():
@@ -353,8 +376,8 @@ def test_buying_a_unit_puts_it_in_the_inventory():
 
 
 def test_buying_an_upgrade_needs_a_fitting_target():
-    run = next(r for r in map(paid_run, range(4, 40)) if r.offers[1].is_upgrade)
-    plant = run.offers[1]
+    run = paid_run(4)
+    plant = run.offers[3]
     run.money = 10_000
     assert not run.buy(plant)  # no target
     misfit = next(eq for eq in run.owned if not plant.item.fits(eq))
@@ -378,13 +401,13 @@ def test_cannot_buy_without_money():
 def test_lock_survives_reroll_and_only_one_lock():
     run = paid_run(6)
     run.money = 10_000
-    a, b, _c = run.offers
+    a, b, _c, d, e, f = run.offers
     run.toggle_lock(a)
-    run.toggle_lock(b)  # moves the lock
-    assert b.locked and not a.locked
+    run.toggle_lock(e)  # moves the lock
+    assert e.locked and not a.locked
     first = run.reroll_cost
     assert run.reroll()
-    assert run.offers[1] is b and run.offers[0] is not a and run.offers[2] is not _c
+    assert run.offers[4] is e and all(run.offers[i] is not o for i, o in enumerate((a, b, _c, d, None, f)))
     assert [o.slot for o in run.offers] == list(SLOTS)
     assert run.reroll_cost > first and run.money == 10_000 - first
     run.toggle_lock(b)
@@ -426,7 +449,7 @@ def test_store_survives_advancing_and_next_store_restocks():
     for outlet, order in zip(run.products, run.contract.orders):
         outlet.take_in(Stream({order.species: order.quantity_gal}))
     run.complete_contract()
-    assert len(run.offers) == 3 and run.reroll_cost == 50
+    assert len(run.offers) == 6 and run.reroll_cost == 50
 
 
 # -- comparisons --------------------------------------------------------------------------

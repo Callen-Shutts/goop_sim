@@ -22,7 +22,7 @@ REROLL_STEP = 25  # each reroll in the same store costs this much more
 FEED_HEADROOM = 1.15  # a contract's feed covers the solver's measured need by this much
 MIN_ORDER_GAL = 20  # orders too costly for any feed top-up shrink, but not below this
 FEED_TOPUP_MAX = 10.0  # the feed for a contract can be raised up to this many times its rolled size
-FEED_ROUNDS = 3  # sizing rounds: the last one's feed is confirmed by measuring with it
+FEED_ROUNDS = 4  # sizing rounds: each confirms its feed by measuring with it (a capped, short feed shrinks the orders)
 BONUS_HEADROOM = 1.25  # a bonus contract's feed: what the solver's plant needs, plus this much
 MIN_BONUS_FEED = 300  # gallons, for each raw feed a bonus contract uses
 
@@ -213,8 +213,17 @@ class RunState:
             if lowered or check is None:
                 continue
             short = [s for s, v in check.items() if v * FEED_HEADROOM > supplied[s] * 1.0001 + 1]
-            if all(scale[s] >= FEED_TOPUP_MAX for s in short):
-                return  # enough of every feed (or as much as the top-up allows, and it is enough)
+            if not short:
+                return  # enough of every feed
+            capped = [s for s in short if scale.get(s, 0.0) >= FEED_TOPUP_MAX]
+            if capped:
+                # A feed already at the top-up limit is still short (measure_feed extrapolates
+                # past what it was given): ask for less instead.
+                shrink = 0.95 * min(supplied[s] / (check[s] * FEED_HEADROOM) for s in capped)
+                if all(o.quantity_gal <= MIN_ORDER_GAL for o in contract.orders):
+                    return
+                for o in contract.orders:
+                    o.quantity_gal = max(MIN_ORDER_GAL, round(o.quantity_gal * shrink, -1))
 
     def schedule_feed(self) -> None:
         """Size the next contract's feed (ensure_feed) in a background thread, so opening the
@@ -512,6 +521,10 @@ class RunState:
         self.inventory.extend(grant)
         self.offers = []
         self.grant = []
+        if self._bonus_job:
+            self._bonus_job["cancel"].set()
+            self._bonus_job = None
+        self.bonus, self.bonus_ready, self.bonus_result, self.bonus_payout = None, False, None, None
         self.level += 1
         contract = self.next_contract or make_contract(self.level, self.chem, self.rng, min_orders=len(self.products))
         self.next_contract = None

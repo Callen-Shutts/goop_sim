@@ -4,7 +4,7 @@ import math
 
 import pygame
 
-from goop_sim.content.archetypes import archetype_of
+from goop_sim.content.archetypes import archetype_of, kind_of
 from goop_sim.sim.equipment import Decanter, Equipment, Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
 from goop_sim.sim.network import Port
 from goop_sim.sim.stream import Stream
@@ -535,26 +535,102 @@ def _details(eq: Equipment) -> list[str]:
     return [eq.name]
 
 
-def draw_card(surface, font, rect, eq, selected=False):
-    """Inventory card: rarity stripe, icon, tag (+ archetype for store-bought units), one-line stats."""
-    pygame.draw.rect(surface, theme.CARD, rect)
-    pygame.draw.rect(surface, theme.SELECT if selected else theme.CARD_EDGE, rect, 2 if selected else 1)
-    rarity = theme.RARITY.get(eq.rarity, theme.CARD_EDGE)
-    pygame.draw.rect(surface, rarity, (rect.x, rect.y, 3, rect.height))
-    icon_box = pygame.Rect(rect.x + 6, rect.y + 4, rect.height - 8, rect.height - 8)
-    pygame.draw.rect(surface, theme.BACKGROUND, icon_box)
-    draw_icon(surface, eq, icon_box.inflate(-4, -4))
-    x = icon_box.right + 8
+# -- cards -------------------------------------------------------------------
+# Equipment is drawn as trading cards (the run is a deck you build): a rounded frame in the
+# card's rarity color, an "art" window showing the unit on a little HMI screen, its name, a type
+# line and its numbers.
+
+KIND_TITLES = {"pump": "PUMP", "tank": "TANK", "reactor": "REACTOR", "column": "COLUMN", "decanter": "DECANTER", "splitter": "SPLITTER", "mixer": "MIXER"}
+
+
+def rarity_color(eq) -> tuple:
+    return theme.RARITY.get(getattr(eq, "rarity", "common"), theme.CARD_EDGE)
+
+
+def draw_card_frame(surface, rect, color, hot=False, radius=10):
+    """The card body: rounded dark face, a border in `color` (bright when `hot`), an inner hairline."""
+    pygame.draw.rect(surface, theme.CARD, rect, border_radius=radius)
+    pygame.draw.rect(surface, color if hot else mix(theme.CARD, color, 0.65), rect, 2, border_radius=radius)
+    inner = rect.inflate(-8, -8)
+    pygame.draw.rect(surface, mix(theme.CARD, color, 0.22), inner, 1, border_radius=max(2, radius - 4))
+
+
+def draw_card_art(surface, rect, eq, color, icon_inset=0.22):
+    """The art window: a small dark screen with a faint grid and the unit's icon on it."""
+    pygame.draw.rect(surface, theme.BACKGROUND, rect, border_radius=4)
+    line = mix(theme.BACKGROUND, color, 0.10)
+    step = 10
+    for x in range(rect.x + step, rect.right, step):
+        pygame.draw.line(surface, line, (x, rect.y + 2), (x, rect.bottom - 3))
+    for y in range(rect.y + step, rect.bottom, step):
+        pygame.draw.line(surface, line, (rect.x + 2, y), (rect.right - 3, y))
+    glow = mix(theme.BACKGROUND, color, 0.18)
+    pygame.draw.circle(surface, glow, rect.center, int(min(rect.width, rect.height) * 0.42))
+    if eq is not None:
+        inset = int(min(rect.width, rect.height) * icon_inset)
+        draw_icon(surface, eq, rect.inflate(-inset, -inset))
+    pygame.draw.rect(surface, mix(theme.CARD, color, 0.5), rect, 1, border_radius=4)
+
+
+def card_stat(eq: Equipment) -> str:
+    """The unit's key numbers, short enough for a small card."""
+    if isinstance(eq, Pump):
+        return f"{eq.min_gpm:.0f}-{eq.max_gpm:.0f}GPM"
+    if isinstance(eq, Tank):
+        cap = eq.capacity_gal
+        return f"{cap / 1000:.0f}K GAL" if cap >= 10_000 else f"{cap:,.0f} GAL"
+    if isinstance(eq, Reactor):
+        side = "*" if eq.side else ""
+        return f"{eq.conversion:.0%} CONV{side}"
+    if isinstance(eq, Decanter):
+        return f"{1 - eq.leak:.0%} SPLIT"
+    if isinstance(eq, Separator) and eq.distills:
+        return f"{eq.stages:.0f} STAGES"
+    if isinstance(eq, Separator):
+        tops = "".join(s for s, f in eq.top.items() if f >= 0.5)
+        return f"TOP {tops or '-'}"
+    if isinstance(eq, Splitter):
+        return f"{eq.step:.0%} STEPS"
+    if isinstance(eq, Mixer):
+        return f"{eq.n_in} INTO 1"
+    return ""
+
+
+def fit_text(font, text: str, width: int) -> str:
+    """`text`, cut with '..' so it fits `width` pixels."""
+    if font.size(text)[0] <= width:
+        return text
+    while text and font.size(text + "..")[0] > width:
+        text = text[:-1]
+    return text + ".."
+
+
+def draw_mini_card(surface, fonts, rect, eq, hot=False, selected=False, footer=None, footer_color=None):
+    """A small card for an owned unit (inventory, sell list): tag, art, archetype, key stat.
+    `footer` replaces the stat line (e.g. a sell price)."""
+    small, font = fonts
+    color = rarity_color(eq)
+    draw_card_frame(surface, rect, theme.SELECT if selected else color, hot or selected, radius=7)
+    pad = 4
     name = font.render(eq.name, True, theme.TAG_TEXT)
-    surface.blit(name, (x, rect.y + 5))
-    after = x + name.get_width() + 8
+    surface.blit(name, (rect.x + pad + 2, rect.y + pad))
     if eq.upgrades:
-        up = font.render(f"+{len(eq.upgrades)}", True, theme.UPGRADED)
-        surface.blit(up, (after, rect.y + 5))
-        after += up.get_width() + 8
-    if special(eq):
-        surface.blit(font.render(archetype_of(eq).title, True, rarity), (after, rect.y + 5))
-    surface.blit(font.render(describe(eq), True, theme.TEXT), (x, rect.y + 23))
+        up = small.render(f"+{len(eq.upgrades)}", True, theme.UPGRADED)
+        surface.blit(up, (rect.right - pad - 2 - up.get_width(), rect.y + pad + 1))
+    line_h = small.get_linesize()
+    art_top = rect.y + pad + name.get_height() + 2
+    art_h = max(16, rect.bottom - pad - 2 * line_h - 3 - art_top)
+    art = pygame.Rect(rect.x + pad, art_top, rect.width - 2 * pad, art_h)
+    draw_card_art(surface, art, eq, color, icon_inset=0.18)
+    inner = rect.width - 2 * pad - 2
+    if isinstance(eq, Reactor):
+        title = eq.reaction.label.replace(" ", "")  # the art says reactor; the reaction is what matters
+    else:
+        title = archetype_of(eq).title if special(eq) else KIND_TITLES.get(kind_of(eq), "")
+    y = art.bottom + 2
+    surface.blit(small.render(fit_text(small, title.upper(), inner), True, color), (rect.x + pad + 1, y))
+    text = footer if footer is not None else card_stat(eq)
+    surface.blit(small.render(fit_text(small, text, inner), True, footer_color or theme.TEXT), (rect.x + pad + 1, y + line_h))
 
 
 def draw_tooltip(surface, font, pos, lines):

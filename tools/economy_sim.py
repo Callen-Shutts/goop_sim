@@ -228,6 +228,31 @@ def frugal(run, rng):
     _fix_need(run, rng, max_rerolls=1, sell=True, reserve=PARTS_RESERVE // 2)
 
 
+# The store's bonus contract (the last one again, harder): (chance the player takes it when
+# they can stand to lose the forfeit, chance they beat it). Guesses, like the player mix.
+BONUS_PLAY = {"smart": (0.8, 0.75), "impulsive": (0.7, 0.45), "frugal": (0.3, 0.55)}
+
+
+def play_bonus(run, rng, policy: str, result) -> None:
+    """Maybe play the bonus contract: a win pays its base pay plus a modest purity bonus, a loss
+    costs the forfeit."""
+    bonus = run.bonus
+    if bonus is None:
+        return
+    take, win = BONUS_PLAY[policy]
+    cautious = policy != "impulsive"
+    if rng.random() >= take or (cautious and run.money < 2 * bonus.forfeit):
+        return
+    if rng.random() < win:
+        pay = round(bonus.base_pay * (1 + contract_mod.PURITY_BONUS * rng.uniform(0.1, 0.5)) - rng.uniform(0, 60))
+        run.money += pay
+        result.bonus.append(pay)
+    else:
+        cost = min(run.money, bonus.forfeit)
+        run.money -= cost
+        result.bonus.append(-cost)
+
+
 POLICIES = {"smart": (smart, GOOD), "impulsive": (impulsive, AVERAGE), "frugal": (frugal, AVERAGE)}
 MIX = {"smart": 0.4, "impulsive": 0.3, "frugal": 0.3}  # assumed share of players
 
@@ -248,6 +273,7 @@ class RunResult:
     needed_unaffordable: list = field(default_factory=list)  # ...and cost more than cash on hand
     needed_price: list = field(default_factory=list)  # total price of NEEDED offers (0 if none)
     parts_spent: int = 0
+    bonus: list = field(default_factory=list)  # each bonus contract played: + pay or - forfeit
 
 
 def _part_needs(run, rng, new_outlets: int) -> list[str]:
@@ -330,7 +356,8 @@ def simulate(seed: int, policy: str, horizon: int) -> RunResult:
             run.net.remove(eq)
             eq.pos = None
             run.inventory.append(eq)
-        shop(run, rng)
+        play_bonus(run, rng, policy, result)  # the bonus is played before shopping is done...
+        shop(run, rng)  # ... and the store waits for it
         result.money.append(run.money)
         result.owned.append(len(run.owned) + len(run.grant))
         run.advance(run.grant)
@@ -358,7 +385,7 @@ def report(results: list[RunResult], horizon: int, survive_at: int) -> str:
             f"{statistics.mean(r.completed for r in rs):8.2f}  {dict(reasons)}"
         )
     lines.append("")
-    lines.append("per store visit (before contract n):  cash after shopping (median) | units owned (mean) | could buy all 3 | NEEDED offer | NEEDED > cash")
+    lines.append("per store visit (before contract n):  cash after shopping (median) | units owned (mean) | could buy all 6 | NEEDED offer | NEEDED > cash")
     for n in range(2, horizon + 1):
         i = n - 2
         rows = [r for r in results if len(r.money) > i]
@@ -377,6 +404,15 @@ def report(results: list[RunResult], horizon: int, survive_at: int) -> str:
     pays = [statistics.mean(r.payouts[i] for r in results if len(r.payouts) > i) for i in range(horizon)]
     lines.append("")
     lines.append("mean payout by contract: " + "  ".join(f"#{i + 1} ${p:,.0f}" for i, p in enumerate(pays)))
+    lines.append("")
+    for p, rs in by.items():
+        played = [x for r in rs for x in r.bonus]
+        if played:
+            won = [x for x in played if x > 0]
+            lines.append(
+                f"bonus contracts, {p}: played at {len(played) / max(1, sum(len(r.money) for r in rs)):.0%} of stores, "
+                f"won {len(won) / len(played):.0%}, net ${statistics.mean(played):+,.0f} per bonus played"
+            )
     return "\n".join(lines)
 
 
