@@ -64,7 +64,6 @@ CLEAN_PATHS = ["src", "tests", "tools", "pyproject.toml", "uv.lock", ".python-ve
 
 NEWEST_PYTHON = "3.15"  # the newest Python pygame-ce ships Windows wheels for; raise it when one appears
 FLOOR_PYTHON = "3.11"  # requires-python
-SMOKE_FRAMES = "120"
 
 # Steps that report but don't fail the gate yet. Phase 2 of the plan fixes the mypy errors in
 # sim/ and makes "types" a gate.
@@ -321,8 +320,9 @@ def step_e2e(r: Runner, ctx: Context) -> str:
         r.run("e2e", [uv(), "pip", "install", "--python", str(py), "-r", str(reqs), str(wheel), "--quiet"])
         script = venv / ("Scripts/goop-sim.exe" if WINDOWS else "bin/goop-sim")
         start = time.monotonic()
-        r.run("e2e", [str(script), "--frames", SMOKE_FRAMES], cwd=tmp, timeout=120)
-        return f"{wheel.name} installed fresh, {SMOKE_FRAMES} frames in {time.monotonic() - start:.1f} s"
+        # --smoke-test runs every screen headless with saves in a temp folder (goop_sim/smoke.py).
+        r.run("e2e", [str(script), "--smoke-test"], cwd=tmp, timeout=120)
+        return f"{wheel.name} installed fresh, smoke test {time.monotonic() - start:.1f} s"
 
 
 def rules_hashes() -> dict[str, str]:

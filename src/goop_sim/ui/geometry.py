@@ -1,8 +1,20 @@
+import itertools
 import math
 
 import pygame
 
-from goop_sim.sim.equipment import Equipment, Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import (
+    Decanter,
+    Equipment,
+    Feed,
+    Mixer,
+    Outlet,
+    Pump,
+    Reactor,
+    Separator,
+    Splitter,
+    Tank,
+)
 from goop_sim.sim.network import Pipe, Port
 
 PORT_RADIUS = 6
@@ -12,6 +24,7 @@ _SIZES = {
     Tank: (80, 110),
     Pump: (40, 40),
     Reactor: (80, 96),
+    Decanter: (96, 46),  # before Separator: a decanter is one
     Separator: (46, 150),
     Splitter: (44, 30),
     Mixer: (34, 34),
@@ -76,9 +89,10 @@ READOUT_CLEARANCE = 50  # value boxes hang this far below a unit; recycle loops 
 
 
 def pipe_points(pipe: Pipe, lane: int = 0, obstacles=()) -> list[tuple[int, int]]:
-    """Orthogonal route. Forward pipes are a Z with the vertical leg near the middle; backward
-    (recycle) pipes step out, run below both units (and below the readouts of any of
-    `obstacles` they pass under), and step back in. `lane` shifts the free legs so parallel
+    """Orthogonal route. Forward pipes are a Z with the vertical leg near the middle. Backward
+    (recycle) pipes step out, run below both units at the first clear height (below the
+    readouts of any of `obstacles` in the way), and step back in; between units in different
+    rows of a wrapped plant they run through the gap between the rows instead. `lane` shifts the free legs so parallel
     pipes do not draw on top of each other."""
     x1, y1 = port_pos(pipe.out)
     x2, y2 = port_pos(pipe.into)
@@ -87,22 +101,74 @@ def pipe_points(pipe: Pipe, lane: int = 0, obstacles=()) -> list[tuple[int, int]
         mx = min(x2 - 4, max(x1 + 4, (x1 + x2) // 2 + offset))
         return _simplify([(x1, y1), (mx, y1), (mx, y2), (x2, y2)])
     k = lane * LANE
-    low = max(rect_of(pipe.out.equipment).bottom, rect_of(pipe.into.equipment).bottom) + GRID + k
     xa, xb = x1 + GRID + k, x2 - GRID - k
+    out_r, in_r = rect_of(pipe.out.equipment), rect_of(pipe.into.equipment)
+    # Into a row further down (a wrapped plant): down through the gap between the rows. Back
+    # into a row further up: up through the gap above this row, rather than looping under this
+    # row and climbing back through it.
+    cy = _channel(out_r, in_r, xb, xa, obstacles)
+    if cy is None:
+        cy = _channel(in_r, out_r, xb, xa, obstacles)
+    if cy is not None:
+        return _gap_route(x1, y1, x2, y2, xa, xb, cy - k)
+    low = max(out_r.bottom, in_r.bottom) + GRID + k
+    # The loop's bottom run takes the first clear height under the two units: below anything it
+    # would cut through (with its readouts), but above units further down with room between
+    # (a wrapped plant's next row), instead of under everything below.
     ends_top = min(y1, y2)
+    under = []
     for eq in obstacles:
         if eq.pos is None:
             continue
         r = rect_of(eq)
-        if r.right > xb and r.left < xa and r.bottom >= ends_top:  # the loop's bottom run passes under it
-            low = max(low, r.bottom + READOUT_CLEARANCE + k)
+        if r.right > xb and r.left < xa and r.bottom >= ends_top:
+            under.append((r.top - TAG_CLEARANCE, r.bottom + READOUT_CLEARANCE + k))
+    moved = True
+    while moved:
+        moved = False
+        for top, bottom in under:
+            if top < low < bottom:
+                low, moved = bottom, True
     return _simplify([(x1, y1), (xa, y1), (xa, low), (xb, low), (xb, y2), (x2, y2)])
+
+
+def _gap_route(x1, y1, x2, y2, xa, xb, cy):
+    return _simplify([(x1, y1), (xa, y1), (xa, cy), (xb, cy), (xb, y2), (x2, y2)])
+
+
+TAG_CLEARANCE = 28  # name tags sit this far above a unit
+
+
+def _channel(upper, lower, x_lo: int, x_hi: int, obstacles) -> int | None:
+    """When unit rect `lower` lies wholly below unit rect `upper` (rows of a wrapped plant): the
+    height of a clear horizontal run from `x_lo` to `x_hi` between them, as close above the lower
+    unit's row as it can be, or None if there is no such gap."""
+    lo, hi = upper.bottom + READOUT_CLEARANCE, lower.top - TAG_CLEARANCE
+    if hi - lo < 2 * LANE:
+        return None
+    blocked = []
+    for eq in obstacles:
+        if eq.pos is None:
+            continue
+        r = rect_of(eq)
+        if r.right + 6 > x_lo and r.left - 6 < x_hi:
+            blocked.append((r.top - TAG_CLEARANCE, r.bottom + READOUT_CLEARANCE))
+    free_bottom = hi
+    for top, bottom in sorted(blocked, key=lambda t: -t[1]):  # lowest first
+        if bottom <= lo or top >= free_bottom:
+            continue  # outside the window, or below the gap found so far
+        if free_bottom - bottom >= 2 * LANE:
+            break  # clear between this unit's readouts and what lies under it
+        free_bottom = min(free_bottom, top)
+    if free_bottom - lo < 2 * LANE:
+        return None
+    return round(free_bottom - LANE)
 
 
 def _segments(points):
     """Split into (vertical, horizontal) lists of (fixed coord, lo, hi)."""
     vert, horiz = [], []
-    for (ax, ay), (bx, by) in zip(points, points[1:]):
+    for (ax, ay), (bx, by) in itertools.pairwise(points):
         if ax == bx and ay != by:
             vert.append((ax, min(ay, by), max(ay, by)))
         elif ay == by and ax != bx:
@@ -112,7 +178,11 @@ def _segments(points):
 
 def _overlap(segs, taken) -> bool:
     """Any segment collinear-ish with a taken one (within a pipe width) and sharing length."""
-    return any(abs(c - tc) < LANE - 1 and min(hi, thi) - max(lo, tlo) > 2 for c, lo, hi in segs for tc, tlo, thi in taken)
+    return any(
+        abs(c - tc) < LANE - 1 and min(hi, thi) - max(lo, tlo) > 2
+        for c, lo, hi in segs
+        for tc, tlo, thi in taken
+    )
 
 
 def lay_out_pipes(pipes: list[Pipe], max_lanes: int = 8, obstacles=()) -> dict[Pipe, list[tuple[int, int]]]:
@@ -152,19 +222,23 @@ def route_pipes(pipes: list[Pipe], obstacles=()) -> dict[Pipe, tuple[list, list]
     base = lay_out_pipes(pipes, obstacles=obstacles)
     verticals = []
     for pipe, pts in base.items():
-        for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+        for (x1, y1), (x2, y2) in itertools.pairwise(pts):
             if x1 == x2 and y1 != y2:
                 verticals.append((pipe, x1, min(y1, y2), max(y1, y2)))
     routes = {}
     for pipe, pts in base.items():
         path, hops = [pts[0]], []
-        for a, b in zip(pts, pts[1:]):
+        for a, b in itertools.pairwise(pts):
             if a[1] == b[1] and a[0] != b[0]:
                 y = a[1]
                 lo, hi = sorted((a[0], b[0]))
                 d = 1 if b[0] > a[0] else -1
                 xs = sorted(
-                    {x for other, x, y0, y1 in verticals if other is not pipe and lo + HOP_RADIUS < x < hi - HOP_RADIUS and y0 < y < y1},
+                    {
+                        x
+                        for other, x, y0, y1 in verticals
+                        if other is not pipe and lo + HOP_RADIUS < x < hi - HOP_RADIUS and y0 < y < y1
+                    },
                     reverse=d < 0,
                 )
                 last = None

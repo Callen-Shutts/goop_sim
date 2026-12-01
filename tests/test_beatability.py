@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-import beatability  # noqa: E402
+import beatability
 
 RUNS = int(os.environ.get("GOOP_BEAT_RUNS", "16"))
 LEVELS = int(os.environ.get("GOOP_BEAT_LEVELS", "6"))

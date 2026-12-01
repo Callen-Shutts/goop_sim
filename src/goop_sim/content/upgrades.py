@@ -6,8 +6,7 @@ import random
 from dataclasses import dataclass
 
 from goop_sim.content.archetypes import RARITIES, kind_of, roll_rarity, tier
-from goop_sim.content.equipment import split_sharpness
-from goop_sim.sim.equipment import Equipment, Pump, Reactor, Separator, Tank
+from goop_sim.sim.equipment import Equipment
 
 MAX_CONVERSION = 0.97
 PRICE_SCALE = 1.8  # all upgrade prices (tuned with tools/economy_sim.py)
@@ -25,14 +24,50 @@ class UpgradeType:
 
 
 TYPES = [
-    UpgradeType("upgrade.catalyst", "Catalyst refresh", "Raise one reactor's conversion.", ("reactor",), (0.06, 0.10, 0.15), (220, 320, 460)),
     UpgradeType(
-        "upgrade.suppressor", "Side-reaction suppressor", "Stop one reactor making waste.", ("reactor",), (0.0, 0.0, 0.05), (0, 300, 420), "uncommon"
+        "upgrade.catalyst",
+        "Catalyst refresh",
+        "Raise one reactor's conversion.",
+        ("reactor",),
+        (0.06, 0.10, 0.15),
+        (220, 320, 460),
     ),
-    UpgradeType("upgrade.retray", "Re-tray", "Sharpen one column's split.", ("column",), (0.6, 0.45, 0.3), (200, 300, 430)),
-    UpgradeType("upgrade.impeller", "Bigger impeller", "Raise one pump's top speed.", ("pump",), (1.25, 1.4, 1.6), (150, 220, 320)),
-    UpgradeType("upgrade.debottleneck", "Debottleneck", "Raise one reactor's or column's rated flow.", ("reactor", "column"), (1.3, 1.5, 1.8), (200, 300, 430)),
-    UpgradeType("upgrade.extension", "Tank extension", "Make one tank bigger.", ("tank",), (1.5, 2.0, 2.5), (120, 180, 260)),
+    UpgradeType(
+        "upgrade.suppressor",
+        "Side-reaction suppressor",
+        "Stop one reactor making waste.",
+        ("reactor",),
+        (0.0, 0.0, 0.05),
+        (0, 300, 420),
+        "uncommon",
+    ),
+    UpgradeType(
+        "upgrade.retray", "Re-tray", "Add stages to one column.", ("column",), (5, 9, 15), (200, 300, 430)
+    ),
+    UpgradeType(
+        "upgrade.impeller",
+        "Bigger impeller",
+        "Raise one pump's top speed.",
+        ("pump",),
+        (1.25, 1.4, 1.6),
+        (150, 220, 320),
+    ),
+    UpgradeType(
+        "upgrade.debottleneck",
+        "Debottleneck",
+        "Raise one reactor's, column's or decanter's rated flow.",
+        ("reactor", "column", "decanter"),
+        (1.3, 1.5, 1.8),
+        (200, 300, 430),
+    ),
+    UpgradeType(
+        "upgrade.extension",
+        "Tank extension",
+        "Make one tank bigger.",
+        ("tank",),
+        (1.5, 2.0, 2.5),
+        (120, 180, 260),
+    ),
 ]
 UPGRADE_TYPES = {t.key: t for t in TYPES}
 
@@ -73,7 +108,7 @@ class Upgrade:
         if k == "upgrade.suppressor":
             return "REMOVES THE SIDE REACTION" + (f", CONVERSION +{s * 100:.0f} PTS" if s else "")
         if k == "upgrade.retray":
-            return f"WRONG-WAY LEAKS x{s:.2f}"
+            return f"+{s:.0f} STAGES"
         if k == "upgrade.impeller":
             return f"MAX GPM x{s:.2f}"
         if k == "upgrade.debottleneck":
@@ -90,7 +125,7 @@ class Upgrade:
         if self.key == "upgrade.suppressor":
             return eq.side is not None
         if self.key == "upgrade.retray":
-            return any(min(f, 1 - f) > 0.0005 for f in eq.top.values())
+            return eq.distills
         return True
 
     def preview(self, eq: Equipment) -> str:
@@ -99,11 +134,14 @@ class Upgrade:
         if k == "upgrade.catalyst":
             return f"CONVERSION {eq.conversion:.0%} -> {min(MAX_CONVERSION, eq.conversion + s):.0%}"
         if k == "upgrade.suppressor":
-            extra = f", CONVERSION {eq.conversion:.0%} -> {min(MAX_CONVERSION, eq.conversion + s):.0%}" if s else ""
+            extra = (
+                f", CONVERSION {eq.conversion:.0%} -> {min(MAX_CONVERSION, eq.conversion + s):.0%}"
+                if s
+                else ""
+            )
             return f"SIDE {eq.side.label} -> NONE{extra}"
         if k == "upgrade.retray":
-            after = Separator(eq.name, top=_retrayed(eq.top, s))
-            return f"SPLIT {split_sharpness(eq):.1%} -> {split_sharpness(after):.1%} CLEAN"
+            return f"STAGES {eq.stages:.0f} -> {eq.stages + s:.0f}"
         if k == "upgrade.impeller":
             return f"MAX {eq.max_gpm:.0f} -> {_round10(eq.max_gpm * s):.0f} GPM"
         if k == "upgrade.debottleneck":
@@ -123,7 +161,8 @@ class Upgrade:
             eq.side, eq.side_conversion = None, 0.0
             eq.conversion = round(min(MAX_CONVERSION, eq.conversion + s), 2)
         elif k == "upgrade.retray":
-            eq.top = _retrayed(eq.top, s)
+            eq.stages += s
+            eq.retune()
         elif k == "upgrade.impeller":
             eq.max_gpm = _round10(eq.max_gpm * s)
             eq.set_setpoint(eq.setpoint_gpm)
@@ -137,12 +176,9 @@ def _round10(x: float) -> float:
     return round(x / 10) * 10
 
 
-def _retrayed(top: dict[str, float], factor: float) -> dict[str, float]:
-    """Each species' wrong-way share times `factor`."""
-    return {sp: round(1 - (1 - f) * factor if f >= 0.5 else f * factor, 4) for sp, f in top.items()}
-
-
-def roll_upgrade(rng: random.Random, level: int, owned: list[Equipment], floor: str = "common") -> Upgrade | None:
+def roll_upgrade(
+    rng: random.Random, level: int, owned: list[Equipment], floor: str = "common"
+) -> Upgrade | None:
     """An upgrade that fits at least one owned unit, or None if nothing owned can be upgraded."""
     rarity = roll_rarity(rng, level, floor)
     options = []

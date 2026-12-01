@@ -69,9 +69,45 @@ Summary log, not a transcript. Continues the code-quality planning from 2026-11-
    `state.json` or `latest.md`. A probe file in `sim/` importing pygame and calling `random.random`
    broke the import-linter contract and tripped F401 and TID251.
 
-## Not done yet (waits for `saves-and-title` on `main`)
+8. **Phase 1 on `main` first.** Committed as bd72e08, pushed, and merged by the user as PR #1
+   (merge commit 6d754d9) before `saves-and-title` was committed, so the planned order swapped:
+   `saves-and-title` takes in `main`, not the other way round.
 
-See "Phase 1 progress" in the plan's section 10: the rebase, the mechanical ruff commit, the
-coverage floors, fixing seeds 162/183/298, `pre-commit install`, the `goop-nightly` scheduled task
-and its permission allow list. Nothing is committed: the Phase 1 files are uncommitted on
-`quality-phase1` in `.claude/worktrees/quality-phase1`.
+9. **Merging `main` into `saves-and-title`.** Done on a new branch, `merge-saves-and-title`, in
+   this worktree, since two other sessions were working in the main checkout. Its base 38f5f25
+   (`saves-and-title` after its own commit) had 6 failing store and payout tests: the "Goopsim
+   shareable executables" session messaged that its commit had picked up a half-finished store
+   redesign, still in progress, and asked that the store and those tests be left alone. Conflicts:
+   - `main.py`: kept `saves-and-title`'s, dropped `--frames`. Its `--smoke-test` (`smoke.py`) runs
+     the title screen, a new run, the store and a save/load round trip with saves in a temp folder,
+     a better launch test; `test_launch.py` and `check.py`'s e2e step use it now.
+   - `pyproject.toml`: the `dev` extra is gone, the `build` extra (PyInstaller) stays; re-locked.
+     README, RELEASING.md, CLAUDE.md and `release.py`'s message say `uv sync --extra build`.
+   - `beatability.py`, `.gitignore`, `CLAUDE.md`: both sides; the plan: `main`'s newer copy.
+   - `tests/conftest.py` now sets the SDL dummy drivers for every test.
+   Then a watch (a background loop checking the branch every minute) waited for the store work,
+   0886c30 ("six-card store, bonus contract and card visuals"), which merged cleanly; 202 tests pass.
+
+10. **Lint cleanup.** f68061c is mechanical (`ruff format` on 34 files, safe fixes) and is in
+    `.git-blame-ignore-revs`. ae8be50 handles the other 68 findings: ruff's behaviour-preserving
+    rewrites (`pairwise`, unpacking), dead code (the solver's unused `src_used`), unused loop
+    variables, `pytest.raises(match=...)`, `check=False` in `release.py`, noqa with reasons for the
+    random seed of a new run and the crash reporter's print, and `# noqa: C901` on 13 functions
+    (4 more than on `main`; `build` went from 21 to 29), listed in CONTRIBUTING.md.
+
+11. **The gate on ae8be50** (1,225 s, nothing else running): lint PASS, types advisory (15 mypy
+    errors in `sim/`), tests PASS with every coverage floor met (total 83.3, `sim` 97.3, `content`
+    93.5, `run` 92.4, `ui` 77.6, `scenes` 73.6), diff 88%, floor PASS on 3.11.5, e2e PASS (smoke
+    2.5 s), rules **300/300** (874 s), so seeds 162, 183 and 298 now pass.
+
+12. **Memory again.** At 19:20 the commit was 36.5 of 39.9 GB: the other sessions ran a 300-run
+    beatability check and a 300-run economy simulation at once (16 workers each), and Windows had
+    grown the page file to 8 GB. A Goop Sim window left open since 14:02 had used 2.8 CPU-hours.
+    The gate's own beatability run started once those had finished (29.6 of 36.7 GB).
+
+## Not done yet
+
+Merging `merge-saves-and-title` into `main` (with a merge commit, to keep the
+`.git-blame-ignore-revs` hash), then `uv run pre-commit install`, the `goop-nightly` scheduled
+task and its permission allow list. Uncommitted edits to `tools/release.py` and
+`tests/test_release.py` in the main checkout will meet this branch's changes to the same files.

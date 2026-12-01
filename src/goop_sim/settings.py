@@ -12,3 +12,6 @@ MIN_SIZE = (1280, 720)
 UI_SCALE = None
 UI_SCALE_STEP = 0.25
 UI_SCALE_RANGE = (0.5, 3.0)
+# Autosave every this many real seconds while a run is on screen (also at every contract start,
+# store visit, purchase, and when quitting).
+AUTOSAVE_SECONDS = 60

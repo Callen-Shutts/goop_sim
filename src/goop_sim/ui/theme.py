@@ -78,6 +78,6 @@ set_species("ABCD", "W")
 TOOLBAR_HEIGHT = 40
 BOTTOM_BAR = 48
 PANEL_WIDTH = 240
-CARD_HEIGHT = 44
-CARD_GAP = 6
+CARD_HEIGHT = 96  # inventory cards (a grid of small trading cards)
+CARD_GAP = 4
 FACEPLATE_HEIGHT = 196

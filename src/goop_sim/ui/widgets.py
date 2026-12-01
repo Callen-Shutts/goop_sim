@@ -1,11 +1,23 @@
 """Drawing for the dark HMI look: shaded vessels, colored pipes with moving flow, value boxes, icons."""
 
+import itertools
 import math
 
 import pygame
 
-from goop_sim.content.archetypes import archetype_of
-from goop_sim.sim.equipment import Equipment, Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.content.archetypes import archetype_of, kind_of
+from goop_sim.sim.equipment import (
+    Decanter,
+    Equipment,
+    Feed,
+    Mixer,
+    Outlet,
+    Pump,
+    Reactor,
+    Separator,
+    Splitter,
+    Tank,
+)
 from goop_sim.sim.network import Port
 from goop_sim.sim.stream import Stream
 from goop_sim.ui import theme
@@ -136,7 +148,7 @@ def _slice(points, lengths, total, f0, f1):
     """Points of the polyline between fractions f0 and f1 of its length."""
     d0, d1 = f0 * total, f1 * total
     out, run = [], 0.0
-    for (a, b), seg in zip(zip(points, points[1:]), lengths):
+    for (a, b), seg in zip(itertools.pairwise(points), lengths):
         if seg <= 0:
             continue
         lo, hi = max(d0, run), min(d1, run + seg)
@@ -159,7 +171,7 @@ def draw_pipe(surface, points, fill, flow_gpm: float, t: float, highlight=False)
     for p in points:
         pygame.draw.circle(surface, wall, p, 5)
     pygame.draw.lines(surface, theme.PIPE_EMPTY, False, points, 6)
-    lengths = [pygame.Vector2(a).distance_to(b) for a, b in zip(points, points[1:])]
+    lengths = [pygame.Vector2(a).distance_to(b) for a, b in itertools.pairwise(points)]
     total = sum(lengths)
     if total <= 0 or not fill:
         return
@@ -176,7 +188,7 @@ def draw_pipe(surface, points, fill, flow_gpm: float, t: float, highlight=False)
     speed = 25 + min(flow_gpm, 800) / 5  # px per second
     d = (t * speed) % spacing
     run = 0.0
-    for (a, b), length in zip(zip(points, points[1:]), lengths):
+    for (a, b), length in zip(itertools.pairwise(points), lengths):
         av, bv = pygame.Vector2(a), pygame.Vector2(b)
         while length > 0 and d <= length and run + d <= filled:
             at = run + d
@@ -189,6 +201,22 @@ def draw_pipe(surface, points, fill, flow_gpm: float, t: float, highlight=False)
         run += length
 
 
+def color_at(points, fill, point):
+    """Color of the liquid at `point` (one of `points`) along a pipe drawn through `points`, or
+    None where that part of the pipe is still empty."""
+    run, at = 0.0, None
+    for a, b in itertools.pairwise(points):
+        if a == point:
+            at = run
+            break
+        run += pygame.Vector2(a).distance_to(b)
+    total = sum(pygame.Vector2(a).distance_to(b) for a, b in itertools.pairwise(points))
+    if at is None or total <= 0:
+        return None
+    f = at / total
+    return next((color for f0, f1, color in fill if f0 - 1e-9 <= f <= f1 + 1e-9), None)
+
+
 def draw_hop(surface, arc, color, highlight=False):
     """Redraw a line-jump arc on top of the pipe it crosses, with a background gap around it."""
     pygame.draw.lines(surface, theme.BACKGROUND, False, arc, 14)
@@ -198,6 +226,7 @@ def draw_hop(surface, arc, color, highlight=False):
 
 def pipe_details(pipe, dt: float, running: bool) -> list[str]:
     """Tooltip for a pipe: where it runs, flow, and composition of what it carried last step."""
+
     def end(port):
         eq = port.equipment
         if port.kind == "out" and isinstance(eq, (Separator, Splitter)):
@@ -225,10 +254,16 @@ def pipe_details(pipe, dt: float, running: bool) -> list[str]:
 
 def _tag_points(rect):
     tip = min(16, rect.width // 5)
-    return [rect.topleft, (rect.right - tip, rect.top), (rect.right, rect.centery), (rect.right - tip, rect.bottom), rect.bottomleft]
+    return [
+        rect.topleft,
+        (rect.right - tip, rect.top),
+        (rect.right, rect.centery),
+        (rect.right - tip, rect.bottom),
+        rect.bottomleft,
+    ]
 
 
-def draw_body(surface, eq: Equipment, rect: pygame.Rect, font=None):
+def draw_body(surface, eq: Equipment, rect: pygame.Rect, font=None):  # noqa: C901 - complexity debt, see CONTRIBUTING.md
     """The equipment's symbol inside `rect`. Used full size on the canvas and tiny for icons."""
     small = rect.height < 50
     if isinstance(eq, Tank):
@@ -242,14 +277,29 @@ def draw_body(surface, eq: Equipment, rect: pygame.Rect, font=None):
         if color and h > 0:
             level = pygame.Rect(glass.x, glass.bottom - h, glass.width, h)
             pygame.draw.rect(surface, color, level)
-            pygame.draw.line(surface, mix(color, (255, 255, 255), 0.5), level.topleft, (level.right - 1, level.top))
+            pygame.draw.line(
+                surface, mix(color, (255, 255, 255), 0.5), level.topleft, (level.right - 1, level.top)
+            )
         elif small:
-            pygame.draw.rect(surface, theme.PALETTE[0], (glass.x, glass.centery, glass.width, glass.height // 2))
+            pygame.draw.rect(
+                surface, theme.PALETTE[0], (glass.x, glass.centery, glass.width, glass.height // 2)
+            )
         pygame.draw.rect(surface, theme.OUTLINE, glass, 1)
+        if eq.level_control and not small:  # level setpoint: a line across the glass and a pointer
+            sy = glass.bottom - round(glass.height * eq.level_sp)
+            pygame.draw.line(surface, theme.TAG_TEXT, (glass.x, sy), (glass.right - 1, sy), 1)
+            pygame.draw.polygon(
+                surface, theme.TAG_TEXT, [(rect.x - 1, sy - 4), (rect.x + 5, sy), (rect.x - 1, sy + 4)]
+            )
     elif isinstance(eq, Pump):
         r = min(rect.width, rect.height) // 2
         c = rect.center
-        base = [(c[0] - r, rect.bottom), (c[0] + r, rect.bottom), (c[0] + r // 2, c[1]), (c[0] - r // 2, c[1])]
+        base = [
+            (c[0] - r, rect.bottom),
+            (c[0] + r, rect.bottom),
+            (c[0] + r // 2, c[1]),
+            (c[0] - r // 2, c[1]),
+        ]
         pygame.draw.polygon(surface, theme.VESSEL_DARK, base)
         pygame.draw.circle(surface, theme.VESSEL_DARK, c, r)
         pygame.draw.circle(surface, theme.VESSEL_LIGHT, (c[0] - r // 5, c[1] - r // 5), round(r * 0.75))
@@ -265,10 +315,22 @@ def draw_body(surface, eq: Equipment, rect: pygame.Rect, font=None):
         motor = pygame.Rect(0, 0, max(4, rect.width // 6), motor_h)
         motor.midbottom = (rect.centerx, body.top + 1)
         pygame.draw.rect(surface, theme.VESSEL_DARK, motor)
-        pygame.draw.line(surface, theme.OUTLINE, (rect.centerx, body.top), (rect.centerx, body.centery + body.height // 5), max(1, rect.width // 40))
+        pygame.draw.line(
+            surface,
+            theme.OUTLINE,
+            (rect.centerx, body.top),
+            (rect.centerx, body.centery + body.height // 5),
+            max(1, rect.width // 40),
+        )
         blade = rect.width // 4
         y = body.centery + body.height // 5
-        pygame.draw.line(surface, theme.OUTLINE, (rect.centerx - blade, y), (rect.centerx + blade, y), max(1, rect.width // 30))
+        pygame.draw.line(
+            surface,
+            theme.OUTLINE,
+            (rect.centerx - blade, y),
+            (rect.centerx + blade, y),
+            max(1, rect.width // 30),
+        )
         if not small and eq.volume_gal:
             # Level gauge on the shell, like a tank's sight glass.
             glass = pygame.Rect(0, 0, max(6, rect.width // 9), body.height // 2)
@@ -279,6 +341,19 @@ def draw_body(surface, eq: Equipment, rect: pygame.Rect, font=None):
             if color and h > 0:
                 pygame.draw.rect(surface, color, (glass.x, glass.bottom - h, glass.width, h))
             pygame.draw.rect(surface, theme.OUTLINE, glass, 1)
+    elif isinstance(eq, Decanter):  # a horizontal drum: organic layer over the aqueous one
+        draw_vessel(surface, rect, rect.height // 2)
+        mid = rect.centery + 2
+        pygame.draw.line(
+            surface,
+            theme.VESSEL_DARK,
+            (rect.x + rect.height // 3, mid),
+            (rect.right - rect.height // 3, mid),
+            2,
+        )
+        weir = pygame.Rect(0, 0, 3, rect.height // 2)
+        weir.midbottom = (rect.x + rect.width * 2 // 3, rect.bottom - 3)
+        pygame.draw.rect(surface, theme.VESSEL_DARK, weir)
     elif isinstance(eq, Separator):
         draw_vessel(surface, rect, rect.width // 2)
         gap = max(4, rect.height // 11)
@@ -321,7 +396,9 @@ def draw_upgrade_badge(surface, font, rect: pygame.Rect, count: int) -> None:
     surface.blit(img, img.get_rect(center=badge.center))
 
 
-def draw_equipment(surface, font, eq: Equipment, pos=None, ports=True, highlight=None, selected=False, spec=None):
+def draw_equipment(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
+    surface, font, eq: Equipment, pos=None, ports=True, highlight=None, selected=False, spec=None
+):
     rect = rect_of(eq, pos)
     if selected:
         pygame.draw.rect(surface, theme.SELECT, rect.inflate(14, 14), 1)
@@ -329,7 +406,13 @@ def draw_equipment(surface, font, eq: Equipment, pos=None, ports=True, highlight
     if isinstance(eq, Tank):
         draw_text(surface, font, (rect.centerx, rect.y - 30), eq.name, theme.TAG_TEXT)
         pct = eq.volume_gal / eq.capacity_gal if eq.capacity_gal else 0
-        draw_value_box(surface, font, (rect.centerx, rect.y - 12), f"{pct:4.0%}", theme.WARN if pct > 0.95 else theme.VALUE_TEXT)
+        draw_value_box(
+            surface,
+            font,
+            (rect.centerx, rect.y - 12),
+            f"{pct:4.0%}",
+            theme.WARN if pct > 0.95 else theme.VALUE_TEXT,
+        )
         draw_value_box(surface, font, (rect.centerx, rect.bottom + 12), f"{eq.volume_gal:,.0f} GAL")
     elif isinstance(eq, Pump):
         draw_text(surface, font, (rect.centerx, rect.y - 12), eq.name, theme.TAG_TEXT)
@@ -337,13 +420,31 @@ def draw_equipment(surface, font, eq: Equipment, pos=None, ports=True, highlight
     elif isinstance(eq, Reactor):
         draw_text(surface, font, (rect.centerx, rect.y - 12), eq.name, theme.TAG_TEXT)
         side = "*" if eq.side else ""
-        draw_value_box(surface, font, (rect.centerx, rect.bottom + 12), f"{eq.reaction.label} {eq.conversion:.0%}{side}", theme.TAG_TEXT)
+        draw_value_box(
+            surface,
+            font,
+            (rect.centerx, rect.bottom + 12),
+            f"{eq.reaction.label} {eq.conversion:.0%}{side}",
+            theme.TAG_TEXT,
+        )
         _draw_load(surface, font, (rect.centerx, rect.bottom + 32), eq)
     elif isinstance(eq, Separator):
         draw_text(surface, font, (rect.centerx, rect.y - 12), eq.name, theme.TAG_TEXT)
         _draw_load(surface, font, (rect.centerx, rect.bottom + 12), eq)
+        if eq.distills:  # the cut: light key | heavy key
+            light, heavy = eq.keys
+            draw_value_box(
+                surface,
+                font,
+                (rect.centerx, rect.bottom + 32),
+                f"{light}|{heavy} R{eq.reflux:g}",
+                theme.TAG_TEXT,
+            )
+        elif isinstance(eq, Decanter):
+            draw_value_box(surface, font, (rect.centerx, rect.bottom + 32), "ORG/AQ", theme.TAG_TEXT)
         if ports:
-            for i, (text, dy) in enumerate((("TOP", -13), ("BTM", 13))):
+            labels = (("ORG", -13), ("AQ", 13)) if isinstance(eq, Decanter) else (("TOP", -13), ("BTM", 13))
+            for i, (text, dy) in enumerate(labels):
                 x, y = port_pos(Port(eq, "out", i), pos)
                 draw_text(surface, font, (x + 6, y + dy), text, theme.MUTED, "midleft")
     elif isinstance(eq, Splitter):
@@ -353,17 +454,39 @@ def draw_equipment(surface, font, eq: Equipment, pos=None, ports=True, highlight
         draw_text(surface, font, (rect.centerx, rect.y - 12), eq.name, theme.TAG_TEXT)
     elif isinstance(eq, Feed):
         draw_value_box(surface, font, (rect.centerx - 8, rect.bottom - 14), f"{eq.stock.total():,.0f} GAL")
+        y = rect.bottom + 12
+        if eq.price:
+            draw_text(surface, font, (rect.centerx - 8, y), f"${eq.price:.2f}/GAL", theme.WARN)
+            y += 14
+        total = eq.stock.total()
+        main = eq.stock.dominant()
+        if main and eq.stock.fraction(main) < 0.9995:  # a contaminated feed shows what is in it
+            parts = sorted(((v / total, k) for k, v in eq.stock.items() if v / total > 0.0005), reverse=True)
+            draw_text(
+                surface, font, (rect.centerx - 8, y), "  ".join(f"{k} {f:.0%}" for f, k in parts), theme.WARN
+            )
     elif isinstance(eq, Outlet):
         if spec:
             species, purity = spec
             if eq.inflow.total() > 0:
                 p = eq.inflow.fraction(species)
                 ok = p >= purity - 1e-9
-                draw_value_box(surface, font, (rect.centerx - 8, rect.bottom - 14), f"{species} {p:.0%}", theme.OK if ok else theme.ALARM, theme.OK if ok else theme.ALARM)
+                draw_value_box(
+                    surface,
+                    font,
+                    (rect.centerx - 8, rect.bottom - 14),
+                    f"{species} {p:.0%}",
+                    theme.OK if ok else theme.ALARM,
+                    theme.OK if ok else theme.ALARM,
+                )
             else:
-                draw_value_box(surface, font, (rect.centerx - 8, rect.bottom - 14), f"{species} --%", theme.MUTED)
+                draw_value_box(
+                    surface, font, (rect.centerx - 8, rect.bottom - 14), f"{species} --%", theme.MUTED
+                )
         else:
-            draw_value_box(surface, font, (rect.centerx - 8, rect.bottom - 14), f"{eq.received.total():,.0f} GAL")
+            draw_value_box(
+                surface, font, (rect.centerx - 8, rect.bottom - 14), f"{eq.received.total():,.0f} GAL"
+            )
     if eq.upgrades:
         pygame.draw.rect(surface, theme.UPGRADED, rect.inflate(6, 6), 1, border_radius=4)
         draw_upgrade_badge(surface, font, rect, len(eq.upgrades))
@@ -377,9 +500,17 @@ def draw_equipment(surface, font, eq: Equipment, pos=None, ports=True, highlight
 
 def _draw_load(surface, font, center, eq):
     """Load vs rating; turns red when the unit is pushed past it."""
-    over = eq.load_gpm > eq.rated_gpm + 0.5
+    rated = eq.capacity_gpm if isinstance(eq, Separator) else eq.rated_gpm
+    over = eq.load_gpm > rated + 0.5
     color = theme.ALARM if over else theme.VALUE_TEXT
-    draw_value_box(surface, font, center, f"{eq.load_gpm:.0f}/{eq.rated_gpm:.0f} GPM", color, theme.ALARM if over else theme.VALUE_EDGE)
+    draw_value_box(
+        surface,
+        font,
+        center,
+        f"{eq.load_gpm:.0f}/{rated:.0f} GPM",
+        color,
+        theme.ALARM if over else theme.VALUE_EDGE,
+    )
 
 
 def draw_icon(surface, eq: Equipment, box: pygame.Rect):
@@ -398,6 +529,10 @@ def describe(eq: Equipment) -> str:
     if isinstance(eq, Reactor):
         side = "*" if eq.side else ""
         return f"{eq.reaction.label} {eq.conversion:.0%}{side} <{eq.rated_gpm:.0f}"
+    if isinstance(eq, Decanter):
+        return f"DECANTER {1 - eq.leak:.0%} BY PHASE <{eq.rated_gpm:.0f}"
+    if isinstance(eq, Separator) and eq.distills:
+        return f"COLUMN {eq.stages:.0f} STAGES <{eq.rated_gpm:.0f}"
     if isinstance(eq, Separator):
         tops = "".join(s for s, f in eq.top.items() if f >= 0.5)
         return f"COLUMN TOP:{tops or '-'} <{eq.rated_gpm:.0f}"
@@ -430,14 +565,25 @@ def details(eq: Equipment) -> list[str]:
     return lines
 
 
-def _details(eq: Equipment) -> list[str]:
+def _details(eq: Equipment) -> list[str]:  # noqa: C901 - complexity debt, see CONTRIBUTING.md
     if isinstance(eq, Pump):
         state = "RUNNING" if eq.running else "STOPPED"
-        return [f"{eq.name}  PUMP", f"RANGE {eq.min_gpm:.0f}-{eq.max_gpm:.0f} GPM", f"SP {eq.setpoint_gpm:.0f} GPM  {state}", "Pulls from a FEED or TANK."]
+        return [
+            f"{eq.name}  PUMP",
+            f"RANGE {eq.min_gpm:.0f}-{eq.max_gpm:.0f} GPM",
+            f"SP {eq.setpoint_gpm:.0f} GPM  {state}",
+            "Pulls from a FEED or TANK.",
+        ]
     if isinstance(eq, Tank):
-        return [f"{eq.name}  TANK", f"CAP {eq.capacity_gal:,.0f} GAL", *composition_lines(eq.content)]
+        lic = f"LIC AUTO: HOLDS {eq.level_sp:.0%}" if eq.level_control else "LIC OFF: PUMP AT ITS SETPOINT"
+        return [f"{eq.name}  TANK", f"CAP {eq.capacity_gal:,.0f} GAL", lic, *composition_lines(eq.content)]
     if isinstance(eq, Reactor):
-        lines = [f"{eq.name}  REACTOR", f"{eq.reaction.label}", f"CONVERSION {eq.conversion:.0%}", f"RATED {eq.rated_gpm:.0f} GPM"]
+        lines = [
+            f"{eq.name}  REACTOR",
+            f"{eq.reaction.label}",
+            f"CONVERSION {eq.conversion:.0%}",
+            f"RATED {eq.rated_gpm:.0f} GPM",
+        ]
         if eq.volume_gal:
             lines.append(f"HOLDS {eq.content.total():,.0f}/{eq.volume_gal:,.0f} GAL")
             if eq.content.total() > 0.5:
@@ -449,20 +595,43 @@ def _details(eq: Equipment) -> list[str]:
         lines.append("Over rating: less conversion")
         return lines
     if isinstance(eq, Separator):
-        items = [f"{s}{f:4.0%}" for s, f in eq.top.items()]
-        lines = [f"{eq.name}  COLUMN", "SHARE SENT TO TOP:"]
+        order = eq.props.ladder if eq.props is not None else list(eq.top)
+        items = [f"{s}{eq.top[s]:4.0%}" for s in order if s in eq.top]
+        if isinstance(eq, Decanter):
+            lines = [f"{eq.name}  DECANTER", "BY PHASE: ORGANIC UP, AQUEOUS DOWN", "SHARE SENT TO TOP (ORG):"]
+        elif eq.distills:
+            light, heavy = eq.keys
+            lines = [
+                f"{eq.name}  COLUMN  {eq.stages:.0f} STAGES",
+                f"CUT {light}|{heavy}  REFLUX {eq.reflux:g}",
+                "SHARE SENT TO TOP:",
+            ]
+        else:
+            lines = [f"{eq.name}  COLUMN", "SHARE SENT TO TOP:"]
         lines += [" " + "  ".join(items[i : i + 3]) for i in range(0, len(items), 3)]
-        lines.append(f"RATED {eq.rated_gpm:.0f} GPM")
-        if eq.load_gpm > eq.rated_gpm + 0.5:
+        lines.append(f"CAPACITY {eq.capacity_gpm:.0f} GPM")
+        if eq.load_gpm > eq.capacity_gpm + 0.5:
             lines.append("FLOODING: splits smearing")
-        lines.append("Over rating: sloppier split")
+        lines.append("Over capacity: sloppier split")
         return lines
     if isinstance(eq, Splitter):
-        return [f"{eq.name}  SPLITTER", f"TOP {eq.ratio:.0%} / BTM {1 - eq.ratio:.0%}", f"TUNES IN {eq.step:.0%} STEPS"]
+        return [
+            f"{eq.name}  SPLITTER",
+            f"TOP {eq.ratio:.0%} / BTM {1 - eq.ratio:.0%}",
+            f"TUNES IN {eq.step:.0%} STEPS",
+        ]
     if isinstance(eq, Mixer):
         return [f"{eq.name}  MIXER", f"Joins {eq.n_in} streams."]
     if isinstance(eq, Feed):
-        return [f"{eq.name}  REMAINING", *composition_lines(eq.stock)]
+        lines = [f"{eq.name}  REMAINING", *composition_lines(eq.stock)]
+        if eq.price:
+            lines[1:1] = [
+                f"BOUGHT AT ${eq.price:.2f}/GAL",
+                f"DRAWN {eq.drawn_gal:,.0f} GAL = ${eq.price * eq.drawn_gal:,.0f}",
+            ]
+        elif eq.stocked_gal <= 0:
+            lines.insert(1, "NOT SUPPLIED THIS CONTRACT")
+        return lines
     if isinstance(eq, Outlet):
         lines = [f"{eq.name}  RECEIVED", *composition_lines(eq.received)]
         if eq.spec:
@@ -475,26 +644,113 @@ def _details(eq: Equipment) -> list[str]:
     return [eq.name]
 
 
-def draw_card(surface, font, rect, eq, selected=False):
-    """Inventory card: rarity stripe, icon, tag (+ archetype for store-bought units), one-line stats."""
-    pygame.draw.rect(surface, theme.CARD, rect)
-    pygame.draw.rect(surface, theme.SELECT if selected else theme.CARD_EDGE, rect, 2 if selected else 1)
-    rarity = theme.RARITY.get(eq.rarity, theme.CARD_EDGE)
-    pygame.draw.rect(surface, rarity, (rect.x, rect.y, 3, rect.height))
-    icon_box = pygame.Rect(rect.x + 6, rect.y + 4, rect.height - 8, rect.height - 8)
-    pygame.draw.rect(surface, theme.BACKGROUND, icon_box)
-    draw_icon(surface, eq, icon_box.inflate(-4, -4))
-    x = icon_box.right + 8
+# -- cards -------------------------------------------------------------------
+# Equipment is drawn as trading cards (the run is a deck you build): a rounded frame in the
+# card's rarity color, an "art" window showing the unit on a little HMI screen, its name, a type
+# line and its numbers.
+
+KIND_TITLES = {
+    "pump": "PUMP",
+    "tank": "TANK",
+    "reactor": "REACTOR",
+    "column": "COLUMN",
+    "decanter": "DECANTER",
+    "splitter": "SPLITTER",
+    "mixer": "MIXER",
+}
+
+
+def rarity_color(eq) -> tuple:
+    return theme.RARITY.get(getattr(eq, "rarity", "common"), theme.CARD_EDGE)
+
+
+def draw_card_frame(surface, rect, color, hot=False, radius=10):
+    """The card body: rounded dark face, a border in `color` (bright when `hot`), an inner hairline."""
+    pygame.draw.rect(surface, theme.CARD, rect, border_radius=radius)
+    pygame.draw.rect(surface, color if hot else mix(theme.CARD, color, 0.65), rect, 2, border_radius=radius)
+    inner = rect.inflate(-8, -8)
+    pygame.draw.rect(surface, mix(theme.CARD, color, 0.22), inner, 1, border_radius=max(2, radius - 4))
+
+
+def draw_card_art(surface, rect, eq, color, icon_inset=0.22):
+    """The art window: a small dark screen with a faint grid and the unit's icon on it."""
+    pygame.draw.rect(surface, theme.BACKGROUND, rect, border_radius=4)
+    line = mix(theme.BACKGROUND, color, 0.10)
+    step = 10
+    for x in range(rect.x + step, rect.right, step):
+        pygame.draw.line(surface, line, (x, rect.y + 2), (x, rect.bottom - 3))
+    for y in range(rect.y + step, rect.bottom, step):
+        pygame.draw.line(surface, line, (rect.x + 2, y), (rect.right - 3, y))
+    glow = mix(theme.BACKGROUND, color, 0.18)
+    pygame.draw.circle(surface, glow, rect.center, int(min(rect.width, rect.height) * 0.42))
+    if eq is not None:
+        inset = int(min(rect.width, rect.height) * icon_inset)
+        draw_icon(surface, eq, rect.inflate(-inset, -inset))
+    pygame.draw.rect(surface, mix(theme.CARD, color, 0.5), rect, 1, border_radius=4)
+
+
+def card_stat(eq: Equipment) -> str:
+    """The unit's key numbers, short enough for a small card."""
+    if isinstance(eq, Pump):
+        return f"{eq.min_gpm:.0f}-{eq.max_gpm:.0f}GPM"
+    if isinstance(eq, Tank):
+        cap = eq.capacity_gal
+        return f"{cap / 1000:.0f}K GAL" if cap >= 10_000 else f"{cap:,.0f} GAL"
+    if isinstance(eq, Reactor):
+        side = "*" if eq.side else ""
+        return f"{eq.conversion:.0%} CONV{side}"
+    if isinstance(eq, Decanter):
+        return f"{1 - eq.leak:.0%} SPLIT"
+    if isinstance(eq, Separator) and eq.distills:
+        return f"{eq.stages:.0f} STAGES"
+    if isinstance(eq, Separator):
+        tops = "".join(s for s, f in eq.top.items() if f >= 0.5)
+        return f"TOP {tops or '-'}"
+    if isinstance(eq, Splitter):
+        return f"{eq.step:.0%} STEPS"
+    if isinstance(eq, Mixer):
+        return f"{eq.n_in} INTO 1"
+    return ""
+
+
+def fit_text(font, text: str, width: int) -> str:
+    """`text`, cut with '..' so it fits `width` pixels."""
+    if font.size(text)[0] <= width:
+        return text
+    while text and font.size(text + "..")[0] > width:
+        text = text[:-1]
+    return text + ".."
+
+
+def draw_mini_card(surface, fonts, rect, eq, hot=False, selected=False, footer=None, footer_color=None):
+    """A small card for an owned unit (inventory, sell list): tag, art, archetype, key stat.
+    `footer` replaces the stat line (e.g. a sell price)."""
+    small, font = fonts
+    color = rarity_color(eq)
+    draw_card_frame(surface, rect, theme.SELECT if selected else color, hot or selected, radius=7)
+    pad = 4
     name = font.render(eq.name, True, theme.TAG_TEXT)
-    surface.blit(name, (x, rect.y + 5))
-    after = x + name.get_width() + 8
+    surface.blit(name, (rect.x + pad + 2, rect.y + pad))
     if eq.upgrades:
-        up = font.render(f"+{len(eq.upgrades)}", True, theme.UPGRADED)
-        surface.blit(up, (after, rect.y + 5))
-        after += up.get_width() + 8
-    if special(eq):
-        surface.blit(font.render(archetype_of(eq).title, True, rarity), (after, rect.y + 5))
-    surface.blit(font.render(describe(eq), True, theme.TEXT), (x, rect.y + 23))
+        up = small.render(f"+{len(eq.upgrades)}", True, theme.UPGRADED)
+        surface.blit(up, (rect.right - pad - 2 - up.get_width(), rect.y + pad + 1))
+    line_h = small.get_linesize()
+    art_top = rect.y + pad + name.get_height() + 2
+    art_h = max(16, rect.bottom - pad - 2 * line_h - 3 - art_top)
+    art = pygame.Rect(rect.x + pad, art_top, rect.width - 2 * pad, art_h)
+    draw_card_art(surface, art, eq, color, icon_inset=0.18)
+    inner = rect.width - 2 * pad - 2
+    if isinstance(eq, Reactor):
+        title = eq.reaction.label.replace(" ", "")  # the art says reactor; the reaction is what matters
+    else:
+        title = archetype_of(eq).title if special(eq) else KIND_TITLES.get(kind_of(eq), "")
+    y = art.bottom + 2
+    surface.blit(small.render(fit_text(small, title.upper(), inner), True, color), (rect.x + pad + 1, y))
+    text = footer if footer is not None else card_stat(eq)
+    surface.blit(
+        small.render(fit_text(small, text, inner), True, footer_color or theme.TEXT),
+        (rect.x + pad + 1, y + line_h),
+    )
 
 
 def draw_tooltip(surface, font, pos, lines):

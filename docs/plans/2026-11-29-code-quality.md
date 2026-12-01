@@ -8,10 +8,10 @@ Revised the same day at the user's request: **everything runs locally on the dev
 no GitHub Actions.** The PR checks are a pre-push gate. The scheduled runs are Claude scheduled
 tasks, managed in the Claude desktop app, and releases come from a script (section 7).
 
-**Status (2026-11-30): Phase 1 is being built on branch `quality-phase1`** (worktree
-`.claude/worktrees/quality-phase1`, from `main`), because `saves-and-title` is still uncommitted
-and another session was working in the main checkout. "Phase 1 progress" in section 10 lists what
-is done, what waits for Phase 0, and what changed from this plan while building it.
+**Status (2026-11-30): Phase 1 is on `main`** (PR #1, merged before `saves-and-title`, so the order
+of Phases 0 and 1 swapped). Branch `merge-saves-and-title` merges `saves-and-title` and `main`,
+cleans up lint and passes the whole gate (300/300 beatability). "Phase 1 progress" in section 10
+lists what is done, what changed from this plan and what is left.
 
 ## The recommendation in brief
 
@@ -710,7 +710,7 @@ Outline of `tools/nightly.py`:
 Started by the Claude scheduled tasks goop-nightly and goop-weekly (section 7.4); runs fine by hand.
 """
 
-HOME = Path(os.environ["LOCALAPPDATA"]) / "goop_sim_ci"   # runs/<date>/, latest.md, state.json, the worktree
+HOME = Path(os.environ["LOCALAPPDATA"]) / "goop_sim_ci"  # runs/<date>/, latest.md, state.json, the worktree
 KEEP_RUNS = 30
 
 # 1. git fetch; compare origin/main with state.json's last commit; exit if unchanged (unless --force/--weekly)
@@ -859,7 +859,7 @@ volume-conserving stoichiometry; and this quality plan.
   import in `sim/` is refused, a second push of the same tree is instant, and the first nightly
   is green.
 
-**Phase 1 progress (2026-11-30, branch `quality-phase1`, nothing committed yet)**
+**Phase 1 progress (2026-11-30)**
 
 Built and run on the worktree:
 - `pyproject.toml`: a `[dependency-groups] dev` group (pytest, pytest-cov, ruff, mypy, import-linter,
@@ -868,7 +868,7 @@ Built and run on the worktree:
 - `tools/check.py` with every step, the pass cache, the clean-tree rule, a check that the pushed
   commit is the checked-out one, rules detection, the nightly-failure banner and the Markdown table.
 - `tools/beatability.py` exits 1 when any run gets stuck.
-- `main.py --frames N` and `tests/test_launch.py` (marker `e2e`).
+- `tests/test_launch.py` (marker `e2e`), which runs `python -m goop_sim --smoke-test`.
 - `tools/nightly.py`: clean room, the whole gate, 300 new seeds, run folders, `latest.md`,
   `state.json`, a lock against two runs at once, and the memory commit at the start.
 - `.pre-commit-config.yaml`, `.gitattributes`, `.gitignore` entries, `CONTRIBUTING.md`, the PR
@@ -882,11 +882,11 @@ Changed from the plan while building:
   `floor`.
 - The ruff hooks are local hooks that run the ruff pinned in `uv.lock`, not `ruff-pre-commit`, so
   there is one ruff version for the hooks and the gate.
-- The launch smoke runs 120 frames (2 s), not 300. `patch = ["subprocess"]` in the coverage config
-  measures the game process the test starts, so `main.py` and the start of `game.py` now count.
+- The launch smoke is `saves-and-title`'s `--smoke-test` (`goop_sim/smoke.py`: title screen, a new
+  run, the store and a save/load round trip, saves in a temp folder), not a `--frames N` flag:
+  Phase 1 first added `--frames`, and the merge dropped it for the better test. `patch =
+  ["subprocess"]` in the coverage config measures the game process the test starts.
 - The `e2e` step is the wheel smoke. The launch smoke from source is a test in the `tests` step.
-- `--frames` is a small `Game` subclass in `main.py`, so `game.py`, which `saves-and-title`
-  rewrites, is untouched.
 - The nightly already runs 300 new seeds a night (planned for Phase 2); it was a few lines.
 - `nightly.py --quick` runs the whole flow with 24 beatability runs and records nothing (no
   `state.json`, `latest.md`, rules pass or tree pass), for trying changes to the nightly itself.
@@ -896,25 +896,24 @@ Changed from the plan while building:
   `cpython-3.15` link) although the interpreter works. `check.py` finds it with `uv python find`
   and passes the path to `uv sync`.
 
-Waits for Phase 0 (`saves-and-title` on `main`):
-- Rebase `quality-phase1` onto `main`. `main.py` will conflict, since both branches add argparse:
-  keep `--seed`, `--new` and `--windowed`, add `--frames`, and have the smoke tests launch with
-  `--new --seed 1 --windowed`. `tests/conftest.py` arrives with `saves-and-title`; set the dummy
-  video driver there then.
-- The mechanical commit: `ruff check --fix`, `ruff format`, the manual fixes, `# noqa: C901` on the
-  debt list (refresh the table in CONTRIBUTING.md), and its hash in `.git-blame-ignore-revs`. On
-  `main`'s committed code today: 85 findings (51 fixable), 25 files to reformat.
-- The coverage floors. On `main`'s committed code coverage is 75% in total, `ui/` 66.5% and
-  `scenes/` 49%, under the floors; the menu and editor tests in `saves-and-title` bring them to
-  about 83%, 79% and 70%.
-- The 3 stuck seeds (162, 183, 298). The 300-run check passed 300/300 on `main`'s committed code on
-  2026-11-30, so they come from `saves-and-title`; the gate's rules step will refuse the first push
-  after the rebase until they are fixed.
-- `uv run pre-commit install`. Git hooks are shared by every worktree of a clone, so installing them
-  before `.pre-commit-config.yaml` and `tools/check.py` are on `main` would block commits and pushes
-  on every branch that lacks them.
-- Creating the `goop-nightly` scheduled task: the nightly tests `origin/main`, which needs
-  `uv.lock` and `tools/check.py` first.
+Done after Phase 1 reached `main` (branch `merge-saves-and-title`):
+- Merged `main` into `saves-and-title` (`main.py`, `pyproject.toml`, `beatability.py`,
+  `.gitignore`, `CLAUDE.md` and this plan conflicted), then the finished store work. The `dev` extra
+  is gone; the `build` extra (PyInstaller) stays, so `uv sync --extra build` before a release.
+  `tests/conftest.py` sets the dummy video and audio drivers for every test.
+- The mechanical commit (`ruff format` and ruff's safe fixes, listed in `.git-blame-ignore-revs`),
+  then the manual fixes and `# noqa: C901` on the 13 functions in CONTRIBUTING.md's debt table.
+- The gate passed on the merged code: lint PASS; types advisory (15 mypy errors in `sim/`); coverage
+  83.3% in total, `sim` 97.3, `content` 93.5, `run` 92.4, `ui` 77.6, `scenes` 73.6 (every floor
+  met); changed lines 88%; floor PASS on 3.11.5; e2e PASS; rules **300/300**. The stuck seeds of
+  2026-11-29 (162, 183, 298) are among the 300 and now pass.
+
+Left:
+- Merge `merge-saves-and-title` into `main` with a merge commit (a squash would orphan the hash in
+  `.git-blame-ignore-revs`).
+- `uv run pre-commit install` once that is on `main`. Git hooks are shared by every worktree of a
+  clone, so installing them earlier would block commits on branches without the tools.
+- Creating the `goop-nightly` scheduled task, and the owner adding its permission allow list.
 - The permission allow list for the unattended runs. The owner adds it; Claude doesn't change its own
   permission settings.
 
@@ -971,22 +970,37 @@ the repository is public or private no longer matters for cost.
 
 tools/nightly.py runs `--gate` from this same file in a clean checkout every night."""
 
-LAYER_GATES = {"sim": 95, "content": 92, "run": 90, "ui": 75, "scenes": 65}  # branch coverage, %; only ever raised
-RULES_PATHS = ["src/goop_sim/sim", "src/goop_sim/content", "src/goop_sim/run/contract.py", "src/goop_sim/run/state.py"]
+LAYER_GATES = {
+    "sim": 95,
+    "content": 92,
+    "run": 90,
+    "ui": 75,
+    "scenes": 65,
+}  # branch coverage, %; only ever raised
+RULES_PATHS = [
+    "src/goop_sim/sim",
+    "src/goop_sim/content",
+    "src/goop_sim/run/contract.py",
+    "src/goop_sim/run/state.py",
+]
 STATE = Path(".git/goop-check")  # pass cache: last passing tree hash, last rules-check hashes
 
 STEPS = {  # cheapest first, so most failures show in seconds
-    "lint":   [["ruff", "check", "."], ["ruff", "format", "--check", "."], ["lint-imports"]],
-    "types":  [["mypy"]],
-    "tests":  [["pytest", "--cov", "--cov-report=xml", "--cov-report=html"]]
-              + [["coverage", "report", f"--include=src/goop_sim/{layer}/*", f"--fail-under={gate}"]
-                 for layer, gate in LAYER_GATES.items()],
-    "diff":   [["diff-cover", "coverage.xml", "--compare-branch=main", "--fail-under=80"]],
+    "lint": [["ruff", "check", "."], ["ruff", "format", "--check", "."], ["lint-imports"]],
+    "types": [["mypy"]],
+    "tests": [["pytest", "--cov", "--cov-report=xml", "--cov-report=html"]]
+    + [
+        ["coverage", "report", f"--include=src/goop_sim/{layer}/*", f"--fail-under={gate}"]
+        for layer, gate in LAYER_GATES.items()
+    ],
+    "diff": [["diff-cover", "coverage.xml", "--compare-branch=main", "--fail-under=80"]],
     "newest": [["pytest", "-q"]],  # run inside .venv-newest (UV_PROJECT_ENVIRONMENT), no coverage
-    "e2e":    [["pytest", "-m", "e2e"],
-               [sys.executable, "-m", "goop_sim", "--new", "--seed", "1", "--windowed", "--frames", "300"]],
-              # then: uv build, install the wheel into a fresh venv, run the same launch smoke from it
-    "rules":  [[sys.executable, "tools/beatability.py", "--runs", "300"]],  # only if RULES_PATHS changed
+    "e2e": [
+        ["pytest", "-m", "e2e"],
+        [sys.executable, "-m", "goop_sim", "--new", "--seed", "1", "--windowed", "--frames", "300"],
+    ],
+    # then: uv build, install the wheel into a fresh venv, run the same launch smoke from it
+    "rules": [[sys.executable, "tools/beatability.py", "--runs", "300"]],  # only if RULES_PATHS changed
 }
 
 # --gate: refuse if tracked files have uncommitted changes; exit 0 at once if HEAD^{tree} already

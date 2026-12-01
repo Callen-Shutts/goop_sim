@@ -1,9 +1,13 @@
 [project]
 name = "goop-sim"
-version = "0.1.0"
+version = "0.2.0a1"
 description = "A 2D goop simulation game"
 requires-python = ">=3.11"
 dependencies = ["pygame-ce>=2.5"]
+
+[project.optional-dependencies]
+# PyInstaller for tools/release.py: `uv sync --extra build`. The dev tools are the dev group below.
+build = ["pyinstaller>=6.10"]
 
 [project.scripts]
 goop-sim = "goop_sim.main:main"

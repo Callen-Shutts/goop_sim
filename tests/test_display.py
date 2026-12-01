@@ -4,12 +4,12 @@ import os
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 
-import pygame  # noqa: E402
-import pytest  # noqa: E402
+import pygame
+import pytest
 
-from goop_sim import settings  # noqa: E402
-from goop_sim.game import Game, auto_scale, layout_for  # noqa: E402
-from goop_sim.scenes import play, store  # noqa: E402
+from goop_sim import settings
+from goop_sim.game import Game, auto_scale, layout_for
+from goop_sim.scenes import play, store
 
 SIZES = [(1280, 720), (1920, 1080), (2560, 1080), (1280, 1024), (1600, 900)]
 
@@ -49,12 +49,14 @@ def test_play_screen_uses_the_whole_window(game):
     for size in SIZES:
         resize(game, size)
         w, h = game.layout_size
-        assert (play.W, play.H) == (w, h)
-        assert play.CANVAS_RIGHT == w - play.theme.PANEL_WIDTH  # canvas fills all but the side panel
+        assert (w, h) == (play.W, play.H)
+        assert w - play.theme.PANEL_WIDTH == play.CANVAS_RIGHT  # canvas fills all but the side panel
         assert play.FACEPLATE.bottom <= play.CANVAS_BOTTOM and play.INVENTORY.top > play.CANVAS_TOP
         game.scene.draw(game.frame or game.window)
         game.present()
-        assert game.scene._view is not None and game.scene._view.get_width() >= play.CANVAS_W  # view covers the canvas
+        assert (
+            game.scene._view is not None and game.scene._view.get_width() >= play.CANVAS_W
+        )  # view covers the canvas
 
 
 def test_store_lays_out_and_draws_at_any_size(game):
@@ -64,11 +66,14 @@ def test_store_lays_out_and_draws_at_any_size(game):
     game.change_scene(store.StoreScene(game, run))
     for size in SIZES:
         resize(game, size)
-        w, h = game.layout_size
+        w, _h = game.layout_size
         scene = game.scene
-        assert scene.card_rect(0).left >= 0 and scene.card_rect(2).right <= w
-        assert store.SELL.bottom <= scene.reroll_rect().top  # sell strip stays above the buttons
-        assert store.SELL.top >= scene.card_rect(0).bottom
+        cards = [scene.card_rect(i) for i in range(6)]
+        assert cards[0].left >= 0 and store.SELL.right <= w
+        assert cards[3].top >= cards[0].bottom  # upgrades under the equipment row
+        assert cards[2].right <= store.BONUS.left and store.BONUS.right <= store.SELL.left  # side by side
+        for rect in [*cards, store.BONUS, store.SELL]:
+            assert rect.top >= store.PANELS_Y + store.PANELS_H and rect.bottom <= scene.reroll_rect().top
         scene.draw(game.frame or game.window)
         game.present()
     run.settle_feed(wait=True)
@@ -96,4 +101,6 @@ def test_ctrl_plus_and_minus_change_the_ui_scale(game):
     assert game.handle_key(key(pygame.K_MINUS))
     assert game.handle_key(key(pygame.K_MINUS))
     assert game.scale == 1.0 and game.frame is None
-    assert not game.handle_key(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_EQUALS, mod=0, unicode="="))  # plain + still zooms the canvas
+    assert not game.handle_key(
+        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_EQUALS, mod=0, unicode="=")
+    )  # plain + still zooms the canvas

@@ -1,0 +1,7 @@
+# Commits that only reformat code. `git blame` skips them once you run, once per clone:
+#     git config blame.ignoreRevsFile .git-blame-ignore-revs
+# GitHub's blame view reads this file by itself. The hashes only hold if the branch that carries
+# a commit is merged with a merge commit, not squashed or rebased.
+
+# Format with ruff and apply its safe lint fixes
+f68061c8fc349a71ca1d6e4860fb478d304e9499

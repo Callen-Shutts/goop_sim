@@ -1,8 +1,10 @@
-"""Launch smoke test: start the real game through its entry point, the way a player does, let it run
-for a couple of seconds headless, and check that it quits cleanly.
+"""Launch smoke test: start the game through its real entry point, as a separate process, and run
+`--smoke-test` (the title screen, a new run, the store and a save/load round trip, headless, with
+saves in a temporary folder).
 
-This covers what the unit tests don't see: main.py, the window setup and the first frames of the
-real game loop. tools/check.py runs the same command again from the built wheel in a fresh venv.
+tests/test_release.py runs the same smoke in-process; this one also covers `python -m goop_sim`,
+the argument parsing and a fresh interpreter. tools/check.py runs it again from the built wheel in
+a fresh venv, and tools/release.py from the packaged exe.
 """
 
 import os
@@ -15,10 +17,9 @@ import pytest
 pytestmark = pytest.mark.e2e
 
 SRC = Path(__file__).resolve().parents[1] / "src"
-FRAMES = 120
 
 
-def test_game_launches_runs_and_quits_cleanly(tmp_path):
+def test_game_launches_runs_every_screen_and_quits_cleanly(tmp_path):
     env = {
         **os.environ,
         "SDL_VIDEODRIVER": "dummy",
@@ -26,7 +27,7 @@ def test_game_launches_runs_and_quits_cleanly(tmp_path):
         "PYTHONPATH": os.pathsep.join(filter(None, [str(SRC), os.environ.get("PYTHONPATH")])),
     }
     result = subprocess.run(
-        [sys.executable, "-m", "goop_sim", "--frames", str(FRAMES)],
+        [sys.executable, "-m", "goop_sim", "--smoke-test"],
         check=False,
         env=env,
         cwd=tmp_path,

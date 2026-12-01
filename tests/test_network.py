@@ -1,7 +1,7 @@
 import pytest
 
 from goop_sim.sim.chemistry import parse
-from goop_sim.sim.equipment import Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import Decanter, Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
 from goop_sim.sim.network import MAX_UNIT_GPM, Network, Port
 from goop_sim.sim.stream import Stream
 
@@ -79,7 +79,12 @@ def test_removing_equipment_removes_its_pipes():
 
 
 def test_pump_draws_feed_through_reactor_to_outlet():
-    src, pump, reactor, out = feed(), fixed_pump("P", 60), Reactor("R", reaction=parse("A>B"), conversion=0.5), Outlet("O")
+    src, pump, reactor, out = (
+        feed(),
+        fixed_pump("P", 60),
+        Reactor("R", reaction=parse("A>B"), conversion=0.5),
+        Outlet("O"),
+    )
     net = build(src, pump, reactor, out)
     link(net, src, pump)
     link(net, pump, reactor)
@@ -161,7 +166,7 @@ def test_flooded_column_smears_toward_half():
     c = Separator("C", top={"A": 0.9, "B": 0.1}, rated_gpm=100)
     assert c.effective_top(50) == pytest.approx({"A": 0.9, "B": 0.1})
     assert c.effective_top(200) == pytest.approx({"A": 0.7, "B": 0.3})
-    top, bottom = c.split(Stream(A=10, B=10), 200)
+    top, _bottom = c.split(Stream(A=10, B=10), 200)
     assert top == pytest.approx({"A": 7, "B": 3})
 
 
@@ -200,7 +205,12 @@ def test_full_tank_spills_the_excess():
 
 
 def test_open_port_and_stopped_pump_spill():
-    src, p1, reactor, p2 = feed(), fixed_pump("P1", 60), Reactor("R", reaction=parse("A>B")), fixed_pump("P2", running=False)
+    src, p1, reactor, p2 = (
+        feed(),
+        fixed_pump("P1", 60),
+        Reactor("R", reaction=parse("A>B")),
+        fixed_pump("P2", running=False),
+    )
     net = build(src, p1, reactor, p2)
     link(net, src, p1)
     link(net, p1, reactor)
@@ -221,7 +231,12 @@ def test_pump_without_outlet_draws_nothing():
 
 
 def test_closed_loop_with_no_exit_overflows_instead_of_hanging():
-    src, pump, mix, reactor = feed(100_000), fixed_pump("P", 60), Mixer("M"), Reactor("R", reaction=parse("A>B"))
+    src, pump, mix, reactor = (
+        feed(100_000),
+        fixed_pump("P", 60),
+        Mixer("M"),
+        Reactor("R", reaction=parse("A>B")),
+    )
     net = build(src, pump, mix, reactor)
     link(net, src, pump)
     link(net, pump, mix, into=0)
@@ -262,7 +277,11 @@ def test_recycle_through_tank_beats_single_pass():
 
     def plant(recycle):
         src = feed(1000)
-        p1, tank, p2 = fixed_pump("P1", 600), Tank("T", capacity_gal=5000), fixed_pump("P2", 600)
+        p1, tank, p2 = (
+            fixed_pump("P1", 600),
+            Tank("T", capacity_gal=5000, level_control=False),
+            fixed_pump("P2", 600),
+        )
         reactor = Reactor("R", reaction=parse("A>B"), conversion=0.5)
         sep = Separator("C", top={"A": 0.0, "B": 1.0})
         product, waste = Outlet("O"), Outlet("W")
@@ -290,7 +309,10 @@ def test_recycle_through_tank_beats_single_pass():
 
 def test_streams_from_different_pumps_mix_before_reacting():
     """Pure Z and pure K from two pumps meet at a mixer; the K+Z reactor must see them together."""
-    tz, tk = Tank("TZ", capacity_gal=5000), Tank("TK", capacity_gal=5000)
+    tz, tk = (
+        Tank("TZ", capacity_gal=5000, level_control=False),
+        Tank("TK", capacity_gal=5000, level_control=False),
+    )
     tz.content = Stream(Z=1000.0)
     tk.content = Stream(K=1000.0)
     pz, pk = fixed_pump("PZ", 60), fixed_pump("PK", 60)
@@ -388,7 +410,12 @@ def test_restart_empties_pipes_and_reactors():
 
 
 def test_spills_are_tracked_where_they_happen():
-    src, pump, col, stopped = feed(), fixed_pump("P", 60), Separator("C", top={"A": 0.5}), fixed_pump("S", running=False)
+    src, pump, col, stopped = (
+        feed(),
+        fixed_pump("P", 60),
+        Separator("C", top={"A": 0.5}),
+        fixed_pump("S", running=False),
+    )
     net = build(src, pump, col, stopped)
     link(net, src, pump)
     link(net, pump, col)
@@ -413,3 +440,240 @@ def test_full_tank_spill_is_on_the_tank():
     net.step(1)
     assert net.spills[tank].total() == pytest.approx(0.6)
     assert net.spill_reason(tank) == "TANK FULL"
+
+
+# -- mass balance -----------------------------------------------------------
+
+
+def test_generated_reactions_keep_volume():
+    import random
+
+    from goop_sim.sim.chemistry import generate_chemistry
+
+    for seed in range(300):
+        for r in generate_chemistry(random.Random(seed)).chain:
+            assert sum(r.products.values()) == sum(r.reactants.values()), r.label
+            s = Stream({sp: 10.0 * c for sp, c in r.reactants.items()})
+            r.apply(s, 0.7)
+            assert s.total() == pytest.approx(10.0 * sum(r.reactants.values()))
+
+
+def test_plant_mass_balance_closes():
+    """Every gallon drawn from the feed is at an outlet, spilled, or still in the plant
+    (reactor vessels, pipes, recycle in transit), through a chain of reactions with holdup,
+    a column and a recycle (the plant that showed 15 GPM in and about 3 out)."""
+    from goop_sim.sim.chemistry import conserving
+
+    src = feed(100_000)
+    pump, mix, out, waste = fixed_pump("P", 60), Mixer("M"), Outlet("O"), Outlet("W")
+    chain = [conserving({"A": 2}, "B"), conserving({"A": 1, "B": 1}, "C"), conserving({"A": 2, "C": 3}, "D")]
+    r1, r2, r3 = (
+        Reactor(f"R{i}", reaction=r, conversion=0.7, rated_gpm=500, volume_gal=80)
+        for i, r in enumerate(chain)
+    )
+    col = Separator("C", top={"D": 0.9, "A": 0.2, "B": 0.3, "C": 0.4}, rated_gpm=500)
+    split = Splitter("S", ratio=0.5)
+    units = [src, pump, mix, r1, r2, r3, col, split, out, waste]
+    for i, eq in enumerate(units):
+        eq.pos = (100 * i, 50 * (i % 3))  # placed, so pipes hold liquid too
+    net = build(*units)
+    link(net, src, pump)
+    link(net, pump, mix, into=0)
+    link(net, mix, r1)
+    link(net, r1, r2)
+    link(net, r2, r3)
+    link(net, r3, col)
+    link(net, col, out, out=0)
+    link(net, col, split, out=1)
+    link(net, split, waste, out=0)
+    link(net, split, mix, out=1, into=1)  # recycle without a tank
+    drawn = 0.0
+    for _ in range(3000):
+        net.step(1)
+        drawn += net.moved_gal
+    held = sum(r.content.total() for r in (r1, r2, r3)) + sum(p.held_gal for p in net.pipes)
+    in_transit = sum(s.total() for s in net._next.values())
+    leaving = out.received.total() + waste.received.total() + net.spilled_gal
+    assert leaving + held + in_transit == pytest.approx(drawn, rel=1e-9)
+    assert out.inflow.total() + waste.inflow.total() == pytest.approx(1, rel=1e-3)  # steady: in = out
+
+
+# -- splicing ---------------------------------------------------------------
+
+
+def test_splice_cuts_a_unit_into_a_pipe_along_the_flow():
+    src, pump, out = feed(), fixed_pump("P", 60), Outlet("O")
+    mix = Mixer("M")
+    net = build(src, pump, out, mix)
+    link(net, src, pump)
+    old = link(net, pump, out)
+    old.slugs = [Stream(A=3.0)]
+    assert net.splice(mix, old)
+    assert old not in net.pipes
+    up, down = net.pipe_at(Port(mix, "in", 0)), net.pipe_at(Port(mix, "out", 0))
+    assert up.out == Port(pump, "out") and down.into == Port(out, "in")
+    assert up.held_gal == 3.0  # what was in the line stays in the plant
+    net.step(1)
+    assert out.received.total() == pytest.approx(1)
+
+
+def test_splice_refuses_units_already_piped_or_without_both_ends():
+    src, pump, out, tank = feed(), fixed_pump("P", 60), Outlet("O"), Tank("TK")
+    other = Outlet("O2")
+    net = build(src, pump, out, tank, other)
+    link(net, src, pump)
+    line = link(net, pump, out)
+    assert not net.splice(other, line)  # no outlet port
+    link(net, tank, other)
+    assert not net.splice(tank, line)  # already piped
+    loose = Mixer("M")
+    assert not net.splice(loose, line)  # not on the plant
+    assert line in net.pipes
+
+
+# -- level control --------------------------------------------------------------
+
+
+def lic_plant(sp=0.5, capacity=1000, **tank_kw):
+    """feed -> P1 (60 GPM) -> tank -> P2 (max 300) -> outlet."""
+    src, p1, tank, out = (
+        feed(100_000),
+        fixed_pump("P1", 60),
+        Tank("T", capacity_gal=capacity, level_sp=sp, **tank_kw),
+        Outlet("O"),
+    )
+    p2 = Pump("P2", min_gpm=20, max_gpm=300, setpoint_gpm=20)
+    net = build(src, p1, tank, p2, out)
+    link(net, src, p1)
+    link(net, p1, tank)
+    link(net, tank, p2)
+    link(net, p2, out)
+    return net, tank, p2, out
+
+
+def test_level_controller_holds_the_tank_at_its_setpoint():
+    net, tank, p2, _out = lic_plant(sp=0.4)
+    assert net.controller_of(p2) is tank
+    for _ in range(1500):
+        net.step(1)
+    assert tank.level == pytest.approx(0.4, abs=0.01)
+    assert p2.flow_gpm == pytest.approx(60, rel=0.01)  # pumps out what comes in, whatever its own setpoint
+    assert net.spilled_gal == 0
+    tank.set_level_sp(0.8)  # raise the setpoint: the pump slows until the level gets there
+    net.step(1)
+    assert p2.flow_gpm < 60
+    for _ in range(1500):
+        net.step(1)
+    assert tank.level == pytest.approx(0.8, abs=0.01)
+
+
+def test_level_controller_off_runs_the_pump_at_its_setpoint():
+    net, tank, p2, _out = lic_plant(level_control=False)
+    assert net.controller_of(p2) is None
+    for _ in range(100):
+        net.step(1)
+    assert p2.flow_gpm == pytest.approx(20)
+    assert tank.volume_gal == pytest.approx(100 * 40 / 60, rel=0.02)  # 60 in, 20 out
+
+
+def test_level_controlled_recycle_settles():
+    """feed -> P1 -> tank -> P2 -> reactor -> splitter: half to PRODUCT, half back to the tank."""
+    src, p1, tank, out = feed(100_000), fixed_pump("P1", 60), Tank("T", capacity_gal=2000), Outlet("O")
+    p2 = Pump("P2", min_gpm=20, max_gpm=600)
+    reactor = Reactor("R", reaction=parse("A>B"), conversion=0.5, rated_gpm=1000)
+    split = Splitter("S", ratio=0.5)
+    net = build(src, p1, tank, p2, reactor, split, out)
+    link(net, src, p1)
+    link(net, p1, tank)
+    link(net, tank, p2)
+    link(net, p2, reactor)
+    link(net, reactor, split)
+    link(net, split, out, out=0)
+    link(net, split, tank, out=1, into=1)
+    for _ in range(3000):
+        net.step(1)
+    assert tank.level == pytest.approx(tank.level_sp, abs=0.01)
+    assert out.inflow.total() == pytest.approx(1, rel=1e-3)
+    assert p2.flow_gpm == pytest.approx(120, rel=0.01)  # fresh + recycle
+    assert net.spilled_gal == 0
+
+
+# -- distillation and decanting ---------------------------------------------------------
+
+
+def _props(alpha=(2.0, 1.25, 1.1), phases=None):
+    from goop_sim.sim.chemistry import Properties
+
+    ladder = ["A", "B", "C", "D"][: len(alpha) + 1]
+    return Properties(ladder, list(alpha), phases or dict.fromkeys(ladder, "org"))
+
+
+def test_column_splits_by_volatility_around_its_cut():
+    props = _props()
+    col = Separator("C", props=props, stages=12, cut=0)  # A | B, alpha 2.0
+    assert col.keys == ("A", "B")
+    assert col.top["A"] == pytest.approx(1 / (1 + 2.0**-6), abs=1e-9)  # ~98.4%
+    assert col.top["B"] == pytest.approx(1 - col.top["A"], abs=1e-9)  # keys mirror each other
+    assert col.top["D"] < col.top["C"] < col.top["B"]  # further from the cut, cleaner
+    col.set_cut(1)  # B | C, alpha 1.25: much harder
+    assert col.top["B"] == pytest.approx(1 / (1 + 1.25**-6), abs=1e-9)  # ~79%
+    tall = Separator("C2", props=props, stages=40, cut=1)
+    assert tall.top["B"] == pytest.approx(0.9886, abs=1e-3)
+    col.nudge(1)  # wheel up: cut one place lighter
+    assert col.cut == 0
+    col.nudge(5)
+    assert col.cut == 0  # clamped
+    col.set_cut(99)
+    assert col.cut == props.cuts - 1
+
+
+def test_reflux_trades_capacity_and_steam_for_stages():
+    col = Separator("C", props=_props(), stages=12, cut=1, rated_gpm=150)
+    base = col.top["B"]
+    assert (
+        col.effective_stages() == pytest.approx(12)
+        and col.capacity_gpm == pytest.approx(150)
+        and col.steam_factor == pytest.approx(1)
+    )
+    col.set_reflux(4)
+    assert col.top["B"] > base and col.effective_stages() == pytest.approx(14.4)
+    assert col.capacity_gpm == pytest.approx(90) and col.steam_factor == pytest.approx(5 / 3)
+    col.set_reflux(1)
+    assert col.top["B"] < base and col.capacity_gpm == pytest.approx(225)
+    col.set_reflux(9)
+    assert col.reflux == 4.0
+
+
+def test_decanter_splits_by_phase_not_boiling_point():
+    props = _props(phases={"A": "org", "B": "aq", "C": "org", "D": "aq"})
+    dec = Decanter("D1", props=props, leak=0.03, rated_gpm=300)
+    top, bottom = dec.split(Stream(A=10, B=10, C=10, D=10))
+    assert top == pytest.approx({"A": 9.7, "B": 0.3, "C": 9.7, "D": 0.3})
+    top, bottom = dec.split(Stream(A=10, C=10))  # one phase only: it all leaves by that outlet
+    assert top.total() == pytest.approx(19.4) and bottom.total() == pytest.approx(0.6)
+    dec.set_cut(2)
+    dec.nudge(1)
+    assert dec.steam_factor == 0 and not dec.distills
+
+
+def test_columns_use_steam_and_decanters_do_not():
+    props = _props()
+    src, pump = feed(10_000), fixed_pump("P", 60)
+    col = Separator("C", props=props, stages=12, cut=0, rated_gpm=500)
+    dec = Decanter("D1", props=props, rated_gpm=500)
+    o1, o2, o3 = Outlet("O1"), Outlet("O2"), Outlet("O3")
+    net = build(src, pump, col, dec, o1, o2, o3)
+    link(net, src, pump)
+    link(net, pump, col)
+    link(net, col, dec, out=0)
+    link(net, col, o1, out=1)
+    link(net, dec, o2, out=0)
+    link(net, dec, o3, out=1)
+    for _ in range(10):
+        net.step(1)
+    assert net.steam == pytest.approx(10)  # 1 gal/s through the column at default reflux
+    col.set_reflux(4)
+    net.step(1)
+    assert net.steam == pytest.approx(10 + 5 / 3)
+    net.clear_spills()
+    assert net.steam == 0

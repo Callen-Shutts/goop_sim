@@ -1,0 +1,265 @@
+"""The title screen: CONTINUE, NEW GAME (with an optional seed), LOAD, QUIT."""
+
+import random
+
+import pygame
+
+from goop_sim import version
+from goop_sim.run import saves
+from goop_sim.scenes.base import Scene
+from goop_sim.scenes.slots import ROW_W, SlotList
+from goop_sim.ui import theme, widgets
+
+BUTTON_W, BUTTON_H, BUTTON_GAP = 440, 50, 12
+MAIN = (("CONTINUE", "continue"), ("NEW GAME", "new"), ("LOAD", "load"), ("QUIT", "quit"))
+MAX_SEED = 2**31 - 1
+
+
+class TitleScene(Scene):
+    def __init__(self, game):
+        super().__init__(game)
+        self.font = pygame.font.SysFont("consolas", 13)
+        self.mid = pygame.font.SysFont("consolas", 15, bold=True)
+        self.big = pygame.font.SysFont("consolas", 26, bold=True)
+        self.huge = pygame.font.SysFont("consolas", 64, bold=True)
+        self.page = "main"  # "main", "new" or "load"
+        self.mouse = (0, 0)
+        self.t = 0.0
+        self.message = ""
+        self.slots: SlotList | None = None
+        self.seed_text = ""
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.latest = saves.newest()
+        self.autosave = saves.read_meta(saves.AUTOSAVE)
+
+    # -- layout -------------------------------------------------------------
+
+    @property
+    def size(self) -> tuple[int, int]:
+        return self.game.layout_size
+
+    def menu_top(self) -> int:
+        return self.size[1] // 2 - 40
+
+    def button_rect(self, i: int) -> pygame.Rect:
+        w, _h = self.size
+        return pygame.Rect(
+            w // 2 - BUTTON_W // 2, self.menu_top() + i * (BUTTON_H + BUTTON_GAP), BUTTON_W, BUTTON_H
+        )
+
+    def slots_origin(self) -> tuple[int, int]:
+        return self.size[0] // 2 - ROW_W // 2, self.menu_top() - 20
+
+    def back_rect(self) -> pygame.Rect:
+        w, h = self.size
+        return pygame.Rect(w // 2 - 90, min(h - 70, self.menu_top() + 340), 180, 44)
+
+    def seed_rect(self) -> pygame.Rect:
+        w, _h = self.size
+        return pygame.Rect(w // 2 - 170, self.menu_top() + 30, 220, 44)
+
+    def random_rect(self) -> pygame.Rect:
+        r = self.seed_rect()
+        return pygame.Rect(r.right + 10, r.y, 110, r.height)
+
+    def start_rect(self) -> pygame.Rect:
+        w, _h = self.size
+        return pygame.Rect(w // 2 + 10, self.menu_top() + 150, 200, 48)
+
+    def new_back_rect(self) -> pygame.Rect:
+        w, _h = self.size
+        return pygame.Rect(w // 2 - 210, self.menu_top() + 150, 200, 48)
+
+    # -- actions ------------------------------------------------------------
+
+    def open_page(self, page: str) -> None:
+        self.page = page
+        self.message = ""
+        if page == "load":
+            self.slots = SlotList("load", on_load=self.game.load_slot)
+        elif page == "new":
+            self.seed_text = str(random.randrange(MAX_SEED))  # noqa: TID251 - a fresh seed, meant to be unpredictable
+        else:
+            self.refresh()
+
+    def act(self, action: str) -> None:
+        if action == "continue":
+            if self.latest is None:
+                self.message = "No saved run to continue."
+                return
+            error = self.game.continue_run()
+            if error:
+                self.message = error
+                self.refresh()
+        elif action in ("new", "load"):
+            self.open_page(action)
+        elif action == "quit":
+            self.game.quit()
+
+    def start(self) -> None:
+        seed = int(self.seed_text) if self.seed_text else None
+        self.game.new_run(seed)
+
+    # -- input --------------------------------------------------------------
+
+    def handle_event(self, event) -> None:
+        if event.type == pygame.MOUSEMOTION:
+            self.mouse = event.pos
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            self.on_click(event.pos)
+        elif event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                if self.page != "main":
+                    self.open_page("main")
+            elif self.page == "new":
+                if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    self.start()
+                elif event.key == pygame.K_BACKSPACE:
+                    self.seed_text = self.seed_text[:-1]
+                elif event.unicode.isdigit() and len(self.seed_text) < 10:
+                    text = (self.seed_text + event.unicode).lstrip("0") or "0"
+                    if int(text) <= MAX_SEED:
+                        self.seed_text = text
+            elif self.page == "main" and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                self.act("continue" if self.latest else "new")
+
+    def on_click(self, pos) -> None:
+        if self.page == "main":
+            for i, (_label, action) in enumerate(MAIN):
+                if self.button_rect(i).collidepoint(pos):
+                    self.act(action)
+                    return
+        elif self.page == "new":
+            if self.random_rect().collidepoint(pos):
+                self.seed_text = str(random.randrange(MAX_SEED))  # noqa: TID251 - a fresh seed, meant to be unpredictable
+            elif self.start_rect().collidepoint(pos):
+                self.start()
+            elif self.new_back_rect().collidepoint(pos):
+                self.open_page("main")
+        elif self.page == "load":
+            if self.back_rect().collidepoint(pos):
+                self.open_page("main")
+            else:
+                self.slots.click(self.slots_origin(), pos)
+
+    def update(self, dt: float) -> None:
+        self.t += dt
+
+    # -- drawing ------------------------------------------------------------
+
+    def draw(self, surface) -> None:
+        w, h = self.size
+        surface.fill(theme.BACKGROUND)
+        for x in range(0, w, 20):  # the plant canvas's dot grid
+            for y in range(0, h, 20):
+                surface.set_at((x, y), theme.GRID_DOT)
+        if self.page == "main":
+            self.draw_banner(surface)
+        else:
+            widgets.draw_text(
+                surface, self.huge, (w // 2, max(50, self.menu_top() - 200)), "GOOP SIM", theme.TAG_TEXT
+            )
+        if self.page == "main":
+            self.draw_main(surface)
+        elif self.page == "new":
+            self.draw_new(surface)
+        else:
+            self.draw_load(surface)
+        hint = "F11 FULLSCREEN  ·  CTRL +/- UI SCALE  ·  CTRL+Q QUIT"
+        widgets.draw_text(surface, self.font, (w // 2, h - 20), hint, theme.MUTED)
+        widgets.draw_text(surface, self.font, (w - 12, h - 20), version.label(), theme.MUTED, "midright")
+
+    def draw_banner(self, surface) -> None:
+        w, _h = self.size
+        top = self.menu_top() - 190
+        # A feed line running into a vessel and on to a product line, goop flowing through it.
+        y = top + 120
+        vessel = pygame.Rect(w // 2 - 34, y - 46, 68, 92)
+        a, b = theme.PALETTE[0], theme.PALETTE[2]
+        left = [(w // 2 - 330, y), (vessel.left, y)]
+        right = [(vessel.right, y), (w // 2 + 330, y)]
+        widgets.draw_pipe(surface, left, [(0.0, 1.0, a)], 200, self.t)
+        widgets.draw_pipe(surface, right, [(0.0, 1.0, b)], 200, self.t)
+        widgets.draw_vessel(surface, vessel, 18)
+        glass = pygame.Rect(vessel.centerx - 6, vessel.y + 16, 12, vessel.height - 32)
+        pygame.draw.rect(surface, theme.GLASS, glass)
+        level = glass.height * (0.55 + 0.1 * (pygame.math.Vector2(1, 0).rotate(self.t * 40).y))
+        pygame.draw.rect(surface, widgets.mix(a, b, 0.5), (glass.x, glass.bottom - level, glass.width, level))
+        widgets.draw_text(surface, self.huge, (w // 2, top + 20), "GOOP SIM", theme.TAG_TEXT)
+        widgets.draw_text(
+            surface, self.mid, (w // 2, top + 62), "A CHEMICAL ENGINEERING ROGUELIKE", theme.MUTED
+        )
+
+    def draw_main(self, surface) -> None:
+        for i, (label, action) in enumerate(MAIN):
+            rect = self.button_rect(i)
+            usable = action != "continue" or self.latest is not None
+            hover = rect.collidepoint(self.mouse) and usable
+            fill = (
+                theme.KEY_ACTIVE
+                if action == "continue" and usable
+                else theme.KEY
+                if usable
+                else theme.KEY_DISABLED
+            )
+            text = label
+            if action == "continue" and self.latest:
+                text = f"CONTINUE  ·  {self.latest.summary}"
+            widgets.draw_button(
+                surface,
+                self.mid,
+                rect,
+                text,
+                fill,
+                theme.TEXT if usable else theme.MUTED,
+                theme.TAG_TEXT if hover else theme.KEY_EDGE,
+            )
+        if self.latest:
+            sub = f"{self.latest.label}  ·  SEED {self.latest.seed}  ·  {saves.age_text(self.latest.saved_at).upper()}"
+            r = self.button_rect(0)
+            widgets.draw_text(surface, self.font, (r.centerx, r.y - 12), sub, theme.MUTED)
+        if self.message:
+            r = self.button_rect(len(MAIN) - 1)
+            widgets.draw_text(surface, self.font, (r.centerx, r.bottom + 22), self.message, theme.WARN)
+
+    def draw_new(self, surface) -> None:
+        w, _h = self.size
+        top = self.menu_top()
+        widgets.draw_text(surface, self.big, (w // 2, top - 10), "NEW GAME", theme.TAG_TEXT)
+        seed = self.seed_rect()
+        widgets.draw_text(surface, self.mid, (seed.x - 12, seed.centery), "SEED", theme.TAG_TEXT, "midright")
+        pygame.draw.rect(surface, theme.VALUE_BOX, seed)
+        pygame.draw.rect(surface, theme.VALUE_EDGE, seed, 1)
+        caret = "_" if int(self.t * 2) % 2 == 0 else " "
+        widgets.draw_text(
+            surface,
+            self.big,
+            (seed.x + 12, seed.centery),
+            (self.seed_text or "RANDOM") + caret,
+            theme.VALUE_TEXT,
+            "midleft",
+        )
+        widgets.draw_button(surface, self.mid, self.random_rect(), "RANDOM", theme.KEY)
+        widgets.draw_text(
+            surface,
+            self.font,
+            (w // 2, top + 96),
+            "Type a seed to replay a run's chemistry and dealt equipment, or leave it random.",
+            theme.MUTED,
+        )
+        if self.autosave.ok:
+            warn = (
+                f"Starting a new run replaces the autosave ({self.autosave.summary}). Manual slots are kept."
+            )
+            widgets.draw_text(surface, self.font, (w // 2, top + 118), warn, theme.WARN)
+        widgets.draw_button(surface, self.mid, self.new_back_rect(), "BACK  [ESC]", theme.KEY)
+        widgets.draw_button(surface, self.mid, self.start_rect(), "START  [ENTER]", theme.KEY_ACTIVE)
+
+    def draw_load(self, surface) -> None:
+        w, _h = self.size
+        x, y = self.slots_origin()
+        widgets.draw_text(surface, self.big, (w // 2, y - 30), "LOAD", theme.TAG_TEXT)
+        self.slots.draw(surface, (self.font, self.mid), (x, y), self.mouse)
+        widgets.draw_button(surface, self.mid, self.back_rect(), "BACK  [ESC]", theme.KEY)
