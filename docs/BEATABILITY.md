@@ -46,7 +46,10 @@ It is a lower bound. A player can always do at least this well.
   solver's plant in the real simulation until every order is met (in a background thread, so the
   store opens instantly; once delivery has settled the rest is extrapolated). It then sets the contract's
   feed to that measured need +15%, up to 10x the rolled feed. If even 10x isn't enough, the
-  orders shrink (to a minimum of 20 gal); pay doesn't depend on quantity.
+  orders shrink (to a minimum of 20 gal); pay doesn't depend on quantity. That includes a
+  feed already at 10x that the confirming measurement still finds short (2026-11-30: seed
+  160's contract 8 needed about 20,600 gal of X against an 11,700 cap and used to be
+  accepted as it was).
 - **Chemistry.** A two-species feed is shipped near reaction 1's stoichiometric ratio, and both
   species react, so nothing in the feed is inert or in big excess.
 

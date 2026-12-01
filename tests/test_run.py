@@ -245,7 +245,7 @@ def test_run_meets_contract_and_gets_paid():
     payout = run.complete_contract()
     assert payout.purity_bonus > 0  # 100% pure product
     assert run.money == START_MONEY + payout.total
-    assert [o.slot for o in run.offers] == ["contract", "plant", "wildcard"]
+    assert [o.slot for o in run.offers] == ["unit"] * 3 + ["upgrade"] * 3
 
 
 def test_fees_survive_restarts():

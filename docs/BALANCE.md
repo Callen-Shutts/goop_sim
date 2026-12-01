@@ -161,6 +161,34 @@ contracts from #4, never a reactant of the contract's own reaction) is a money s
 of a contract's base pay, which may tighten late-game cash, the open
 item below.
 
+## After the six-card store and the bonus contract (2026-11-30)
+
+The store now deals three equipment cards over three upgrade cards (was one slot each for the
+contract, an upgrade and a wildcard), with regular cards marked up by rarity (commons x1.10-1.45,
+uncommons x0.95-1.25, rares x0.75-1.05; NEEDED fixes never). Each store also offers a bonus
+contract: the last contract harder, paying 80% of its base pay, a forfeit of half that if
+failed. The simulator plays it with guessed odds (`BONUS_PLAY`: smart takes it 80% of the time
+and wins 75%, impulsive 70% / 45%, frugal 30% / 55%; the careful ones only with twice the
+forfeit in hand). Same economy constants, 300 runs per player type:
+
+| | fail before #6 | fail before #9 | avg contracts done |
+|---|---|---|---|
+| **weighted mix** | **19.7%** | | |
+| smart | 4.0% | 6.3% | 7.79 |
+| impulsive | 49.7% | 58.7% | 5.18 |
+| frugal | 10.7% | 14.0% | 7.45 |
+
+Inside the 10-30% target, and the spread is wider: six tempting cards hurt careless shoppers
+(impulsive 36% -> 50%), and the bonus money helps careful ones (smart 6% -> 4%). The whole store
+is affordable on 0-20% of visits (was 16-35% for three cards).
+
+Bonus contracts net +$613 per one played for smart players, +$201 impulsive, +$335 frugal, so
+median cash after shopping roughly doubles late: $854 / $2,033 / $4,304 / $6,858 before
+contracts 2 / 4 / 6 / 8 (was about $3.4k by contract 8). That works against "cash doesn't
+snowball". Levers if playtesting agrees: `BONUS_PAY` (0.8), `BONUS_FORFEIT` (0.5), a stricter
+bonus (`BONUS_PURITY`, `BONUS_HEADROOM`), or bonuses only every other store. The win rates are
+guesses; real ones should come from playtests.
+
 ## How we got here
 
 1. Baseline with the new rules exposed a bug: the NEEDED guarantee only fixed the strictest

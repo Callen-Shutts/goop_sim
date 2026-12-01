@@ -35,6 +35,7 @@ DRY_END = 6.0  # real seconds with a raw feed empty and no on-spec product arriv
 INLET_GAP = 90  # vertical spacing of the inlets down the left edge
 ZOOMS = (0.4, 0.5, 0.67, 0.8, 1.0, 1.25, 1.5, 2.0)
 PAN_STEP = 120  # screen px per WASD / arrow key press
+INVENTORY_COLS = 3  # inventory cards across the side panel
 
 # Screen layout, recomputed from the window size by relayout() (the Game calls it on resize).
 W = H = CANVAS_RIGHT = CANVAS_BOTTOM = CANVAS_W = CANVAS_H = 0
@@ -78,6 +79,7 @@ class PlayScene(Scene):
     def __init__(self, game, run: RunState):
         super().__init__(game)
         self.run = run
+        self.small = pygame.font.SysFont("consolas", 11)
         self.font = pygame.font.SysFont("consolas", 13)
         self.mid = pygame.font.SysFont("consolas", 15, bold=True)
         self.big = pygame.font.SysFont("consolas", 26, bold=True)
@@ -220,11 +222,15 @@ class PlayScene(Scene):
     # -- hit testing -----------------------------------------------------
 
     def card_rect(self, index: int) -> pygame.Rect:
-        y = INVENTORY.y + index * (theme.CARD_HEIGHT + theme.CARD_GAP) - self.scroll
-        return pygame.Rect(INVENTORY.x, y, INVENTORY.width, theme.CARD_HEIGHT)
+        """Inventory card `index`: a grid of small cards, INVENTORY_COLS across."""
+        w = (INVENTORY.width - theme.CARD_GAP * (INVENTORY_COLS - 1)) // INVENTORY_COLS
+        row, col = divmod(index, INVENTORY_COLS)
+        y = INVENTORY.y + row * (theme.CARD_HEIGHT + theme.CARD_GAP) - self.scroll
+        return pygame.Rect(INVENTORY.x + col * (w + theme.CARD_GAP), y, w, theme.CARD_HEIGHT)
 
     def max_scroll(self) -> int:
-        content = len(self.run.inventory) * (theme.CARD_HEIGHT + theme.CARD_GAP)
+        rows = -(-len(self.run.inventory) // INVENTORY_COLS)
+        content = rows * (theme.CARD_HEIGHT + theme.CARD_GAP)
         return max(0, content - INVENTORY.height)
 
     def card_at(self, pos):
@@ -323,7 +329,7 @@ class PlayScene(Scene):
         """What a save keeps of this screen. Once the contract is paid the run belongs to the
         store (loading must not pay it again); a run that is over isn't saved."""
         if self.result:
-            if self.result["kind"] == "met":
+            if self.result["kind"] in ("met", "bonus_failed"):
                 return {"scene": "store"}
             if self.run.restarts_left <= 0:
                 return None
@@ -440,8 +446,12 @@ class PlayScene(Scene):
     def show_result(self, kind):
         run, c = self.run, self.run.contract
         if kind == "met":
-            pay = run.complete_contract()
-            title, button = f"CONTRACT {run.level} COMPLETE", "GO TO STORE"
+            if run.in_bonus:
+                pay = run.complete_bonus()
+                title, button = "BONUS CONTRACT COMPLETE", "BACK TO STORE"
+            else:
+                pay = run.complete_contract()
+                title, button = f"CONTRACT {run.level} COMPLETE", "GO TO STORE"
             lines = [
                 "BASE PAY".ljust(32) + f"${pay.base:>7,.0f}",
                 f"PURITY BONUS ({pay.avg_purity:.1%} avg)".ljust(32) + f"+${pay.purity_bonus:>6,.0f}",
@@ -468,6 +478,12 @@ class PlayScene(Scene):
         if run.restarts_left > 0:
             title, button = "OUT OF FEED", f"RESTART CONTRACT ({run.restarts_left} LEFT)"
             lines.append("Restart restocks feed and empties the plant.")
+        elif run.in_bonus:
+            cost = run.fail_bonus()
+            kind = "bonus_failed"
+            title, button = "BONUS CONTRACT FAILED", "BACK TO STORE"
+            lines.append(f"FORFEIT".ljust(32) + f"-${cost:>6,}")
+            lines.append("Your plant stays as it is for the next contract.")
         else:
             title, button = "RUN OVER", "NEW RUN"
             lines.append(f"You reached contract {run.level}.")
@@ -478,7 +494,7 @@ class PlayScene(Scene):
         self.running = False
 
     def on_continue(self):
-        if self.result["kind"] == "met":
+        if self.result["kind"] in ("met", "bonus_failed"):
             from goop_sim.scenes.store import StoreScene
 
             self.game.change_scene(StoreScene(self.game, self.run))
@@ -831,7 +847,8 @@ class PlayScene(Scene):
         run, c = self.run, self.run.contract
         pygame.draw.rect(surface, theme.PANEL, (0, 0, W, CANVAS_TOP))
         pygame.draw.line(surface, theme.PANEL_EDGE, (0, CANVAS_TOP - 1), (W, CANVAS_TOP - 1))
-        widgets.draw_text(surface, self.mid, (14, CANVAS_TOP // 2), f"CONTRACT {run.level}", theme.TAG_TEXT, "midleft")
+        label = "BONUS" if run.in_bonus else f"CONTRACT {run.level}"
+        widgets.draw_text(surface, self.mid, (14, CANVAS_TOP // 2), label, theme.WARN if run.in_bonus else theme.TAG_TEXT, "midleft")
         # One block per order: product and purity spec, progress bar, gallons on-spec so far.
         x = 130
         width = 250 if len(c.orders) > 1 else 420
@@ -863,12 +880,14 @@ class PlayScene(Scene):
             if self.drag and self.drag["eq"] is item and self.drag["moved"]:
                 continue
             rect = self.card_rect(i)
-            widgets.draw_card(surface, self.font, rect, item)
+            hot = rect.collidepoint(self.mouse) and INVENTORY.collidepoint(self.mouse)
             if self.sell_mode:
+                widgets.draw_mini_card(surface, (self.small, self.font), rect, item, hot=hot, footer=f"SELL ${self.run.sell_price(item):,}", footer_color=theme.ALARM)
                 veil = pygame.Surface(rect.size, pygame.SRCALPHA)
-                veil.fill((90, 10, 10, 150) if rect.collidepoint(self.mouse) else (40, 0, 0, 110))
+                pygame.draw.rect(veil, (90, 10, 10, 90) if hot else (40, 0, 0, 70), veil.get_rect(), border_radius=7)
                 surface.blit(veil, rect.topleft)
-                widgets.draw_text(surface, self.mid, (rect.right - 10, rect.centery), f"SELL ${self.run.sell_price(item):,}", theme.ALARM, "midright")
+            else:
+                widgets.draw_mini_card(surface, (self.small, self.font), rect, item, hot=hot, selected=item is self.selected)
         surface.set_clip(None)
         if not self.run.inventory:
             widgets.draw_text(surface, self.font, INVENTORY.center, "(all equipment placed)", theme.MUTED)
