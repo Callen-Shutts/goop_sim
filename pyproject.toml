@@ -1,6 +1,6 @@
 [project]
 name = "goop-sim"
-version = "0.2.0a1"
+version = "0.2.0a2"
 description = "A 2D goop simulation game"
 requires-python = ">=3.11"
 dependencies = ["pygame-ce>=2.5"]
