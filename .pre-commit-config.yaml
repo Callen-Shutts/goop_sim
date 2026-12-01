@@ -1,0 +1,47 @@
+# Hooks for every commit and every push. Install once per clone:
+#     uv run pre-commit install
+# That installs both hooks below (default_install_hook_types). See CONTRIBUTING.md.
+#
+# ruff runs from the project venv, so its version is the one pinned in uv.lock, the same one
+# tools/check.py uses. `uv run pre-commit autoupdate` updates pre-commit-hooks.
+
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check --fix
+        entry: uv run --frozen ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --frozen ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-toml
+      - id: check-yaml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+
+  - repo: local
+    hooks:
+      - id: pr-gate
+        name: PR gate (tools/check.py --gate)
+        entry: uv run --frozen python tools/check.py --gate
+        language: system
+        pass_filenames: false
+        always_run: true
+        verbose: true
+        stages: [pre-push]

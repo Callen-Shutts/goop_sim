@@ -8,6 +8,11 @@ Revised the same day at the user's request: **everything runs locally on the dev
 no GitHub Actions.** The PR checks are a pre-push gate. The scheduled runs are Claude scheduled
 tasks, managed in the Claude desktop app, and releases come from a script (section 7).
 
+**Status (2026-11-30): Phase 1 is being built on branch `quality-phase1`** (worktree
+`.claude/worktrees/quality-phase1`, from `main`), because `saves-and-title` is still uncommitted
+and another session was working in the main checkout. "Phase 1 progress" in section 10 lists what
+is done, what waits for Phase 0, and what changed from this plan while building it.
+
 ## The recommendation in brief
 
 1. **Turn the rules we already have into checks.** The rules that matter most here exist only as
@@ -454,13 +459,18 @@ first, so most failures show up within seconds.
 
 | Step | What it runs | Time on this PC |
 |---|---|---|
-| lint | ruff check, ruff format --check, import-linter | seconds |
-| types | mypy | about 10-20 s |
-| tests | pytest with coverage on Python 3.11 (`.venv`), then the per-layer gates | about 1 min (53 s measured today) |
+| lint | ruff check, ruff format --check, import-linter, `uv lock --check` | seconds |
+| types | mypy (advisory until Phase 2) | seconds |
+| tests | pytest with branch coverage on the newest Python pygame-ce supports (`.venv-newest`, made by the gate), then the per-layer gates. The launch smoke and, later, the playthrough are tests marked `e2e` | about 50 s |
 | diff | diff-cover against `main`, 80% of changed lines | seconds |
-| newest Python | the tests again, without coverage, in `.venv-newest`, which uv makes on the newest Python pygame-ce supports | about 30-40 s |
-| e2e | launch smoke, the playthrough, then `uv build` and the launch smoke from the installed wheel | about 1 min |
-| rules | `tools/beatability.py --runs 300`, only when the rules changed (7.3) | about 10 min (606 s measured today, with another test run sharing the CPU) |
+| floor | the tests again, without coverage, on Python 3.11 (`.venv`) | about 45 s |
+| e2e | `uv build`, install the wheel with the locked dependencies in a fresh venv, launch it with `--frames` | about 10 s |
+| rules | `tools/beatability.py --runs 300`, only when the rules changed (7.3) | about 10 min (606 s measured on 2026-11-29, with another test run sharing the CPU) |
+
+As built (2026-11-30): coverage moved to the newest Python because coverage.py on 3.11 traces
+every line through `sys.settrace`, which made the suite take 116-190 s; on 3.15 it uses
+`sys.monitoring` and took 49 s, against 45 s with no coverage at all. The numbers agree within half
+a point. The plain run then covers 3.11, the floor in `requires-python`.
 
 That is about 3-4 minutes per push, plus the rules step when it runs. Three details keep it from
 getting in the way:
@@ -504,8 +514,8 @@ failure before reporting. The script doesn't need Claude, so you can also run it
 
 | Task | Schedule (cron, local time) | Runs |
 |---|---|---|
-| `goop-nightly` ("goop_sim nightly") | `0 3 * * 1-6`: 03:00, Monday to Saturday | `uv run python tools/nightly.py` |
-| `goop-weekly` ("goop_sim weekly") | `0 3 * * 0`: 03:00, Sunday | `uv run python tools/nightly.py --weekly`, the nightly plus the weekly extras |
+| `goop-nightly` ("goop_sim nightly") | `0 3 * * 1-6`: 03:00, Monday to Saturday | `uv run --no-project python tools/nightly.py` |
+| `goop-weekly` ("goop_sim weekly") | `0 3 * * 0`: 03:00, Sunday | `uv run --no-project python tools/nightly.py --weekly`, the nightly plus the weekly extras |
 
 How these tasks behave, and what that means here:
 
@@ -531,7 +541,7 @@ Each run starts with no memory, so a task's prompt has to say everything. The ni
 Run the goop_sim nightly checks in C:\Users\Callen\goop_sim. You are running unattended: never
 edit, commit, push or delete anything in the repository.
 
-1. Run `uv run python tools/nightly.py` in the background and wait for it to finish (up to about
+1. Run `uv run --no-project python tools/nightly.py` in the background and wait for it to finish (up to about
    30 minutes; don't poll). It prints the path of the run's summary.md.
 2. If it reports that origin/main hasn't changed since the last run, end with
    "SKIPPED: main unchanged".
@@ -625,7 +635,27 @@ Before relying on unattended runs, look at the PC's memory commit. On 2026-11-29
 32.1 GB of its 37 GB commit limit in use (RAM plus page file), even though the beatability workers
 held only about 2 GB of it. If the limit is reached, a long night run fails with out-of-memory
 errors. Task Manager's Details tab, with the "Commit size" column, shows which processes hold the
-commitment. Letting Windows manage the page file size raises the limit.
+commitment.
+
+Measured 2026-11-30 at 12:30, with nothing heavy running: 28.2 GB of a 34.7 GB limit, 13.8 GB of RAM
+available. The page file is already managed by Windows (2 GB now; it had grown to about 5 GB
+during the 2026-11-29 run, which is why the limit read 37 GB then), so Windows grows it when the
+commit nears the limit. About 20 GB is ordinary desktop apps, open for 8 days: Firefox 4.6 GB (20
+processes), the Claude app and its three Claude Code sessions 3.8 GB, Spotify 1.6 GB, Steam
+1.3 GB, Discord 1.1 GB, Opera 1.0 GB, Edge WebView2 0.7 GB, Explorer 0.6 GB, Snipping Tool 0.4 GB.
+The kernel holds about 3 GB (1.1 GB of it non-paged pool, high after 11 days of uptime) and shared
+memory the rest. WSL and Docker were stopped. A 300-run beatability check adds about 2 GB. So the
+nightly fits, but with about 6 GB of headroom before the page file has to grow. `nightly.py`
+records the commit at the start of each run and flags it under 4 GB free. Closing the apps that
+aren't needed overnight frees about 10 GB, and a restart clears the kernel pool.
+
+The same afternoon two 300-run checks ran at once (the gate's and another session's) and the
+commit reached 34.4 of 34.7 GB; Windows grew the page file by 1 GB in time. Each worker's
+`_STEADY_CACHE` in `content/solver.py` holds up to 200,000 entries, about 170 MB, so a warmed-up
+16-worker check holds about 3 GB. Two at once is the realistic way to hit the limit. A fixed page
+file minimum (for example 16 GB, set by the owner in System > About > Advanced system settings >
+Performance > Virtual memory) raises the limit to about 48 GB up front instead of growing it under
+pressure, at the cost of 16 GB of disk.
 
 ### 7.8 Cost
 
@@ -828,6 +858,65 @@ volume-conserving stoichiometry; and this quality plan.
 - *Done when* `check.py --gate` passes on `main`, a push that adds an unused import or a pygame
   import in `sim/` is refused, a second push of the same tree is instant, and the first nightly
   is green.
+
+**Phase 1 progress (2026-11-30, branch `quality-phase1`, nothing committed yet)**
+
+Built and run on the worktree:
+- `pyproject.toml`: a `[dependency-groups] dev` group (pytest, pytest-cov, ruff, mypy, import-linter,
+  diff-cover, pre-commit) replaces the `dev` extra, plus the ruff, mypy (`sim/` only), import-linter,
+  coverage and pytest-marker config from sections 5 and 6. `uv.lock` and `.python-version` (3.11).
+- `tools/check.py` with every step, the pass cache, the clean-tree rule, a check that the pushed
+  commit is the checked-out one, rules detection, the nightly-failure banner and the Markdown table.
+- `tools/beatability.py` exits 1 when any run gets stuck.
+- `main.py --frames N` and `tests/test_launch.py` (marker `e2e`).
+- `tools/nightly.py`: clean room, the whole gate, 300 new seeds, run folders, `latest.md`,
+  `state.json`, a lock against two runs at once, and the memory commit at the start.
+- `.pre-commit-config.yaml`, `.gitattributes`, `.gitignore` entries, `CONTRIBUTING.md`, the PR
+  template, and pointers in CLAUDE.md and ARCHITECTURE.md.
+- Tried: every gate step on the worktree, the 300-run rules step (300/300), the nightly end to end
+  in `--quick` mode on a snapshot commit, and a probe file proving the pygame contract, F401 and
+  the `random.*` ban fire. Results are in docs/sessions/2026-11-30-code-quality.md.
+
+Changed from the plan while building:
+- Coverage runs on the newest Python and the plain run on 3.11 (see 7.2), so the `newest` step is now
+  `floor`.
+- The ruff hooks are local hooks that run the ruff pinned in `uv.lock`, not `ruff-pre-commit`, so
+  there is one ruff version for the hooks and the gate.
+- The launch smoke runs 120 frames (2 s), not 300. `patch = ["subprocess"]` in the coverage config
+  measures the game process the test starts, so `main.py` and the start of `game.py` now count.
+- The `e2e` step is the wheel smoke. The launch smoke from source is a test in the `tests` step.
+- `--frames` is a small `Game` subclass in `main.py`, so `game.py`, which `saves-and-title`
+  rewrites, is untouched.
+- The nightly already runs 300 new seeds a night (planned for Phase 2); it was a few lines.
+- `nightly.py --quick` runs the whole flow with 24 beatability runs and records nothing (no
+  `state.json`, `latest.md`, rules pass or tree pass), for trying changes to the nightly itself.
+- `nightly.py` is standard library only and starts with `uv run --no-project`, so it doesn't touch
+  the main checkout's `.venv`; it takes a lock so a "Run now" can't overlap the scheduled run.
+- uv 0.13.9 on Windows reports an error after installing Python 3.15 (it can't make its
+  `cpython-3.15` link) although the interpreter works. `check.py` finds it with `uv python find`
+  and passes the path to `uv sync`.
+
+Waits for Phase 0 (`saves-and-title` on `main`):
+- Rebase `quality-phase1` onto `main`. `main.py` will conflict, since both branches add argparse:
+  keep `--seed`, `--new` and `--windowed`, add `--frames`, and have the smoke tests launch with
+  `--new --seed 1 --windowed`. `tests/conftest.py` arrives with `saves-and-title`; set the dummy
+  video driver there then.
+- The mechanical commit: `ruff check --fix`, `ruff format`, the manual fixes, `# noqa: C901` on the
+  debt list (refresh the table in CONTRIBUTING.md), and its hash in `.git-blame-ignore-revs`. On
+  `main`'s committed code today: 85 findings (51 fixable), 25 files to reformat.
+- The coverage floors. On `main`'s committed code coverage is 75% in total, `ui/` 66.5% and
+  `scenes/` 49%, under the floors; the menu and editor tests in `saves-and-title` bring them to
+  about 83%, 79% and 70%.
+- The 3 stuck seeds (162, 183, 298). The 300-run check passed 300/300 on `main`'s committed code on
+  2026-11-30, so they come from `saves-and-title`; the gate's rules step will refuse the first push
+  after the rebase until they are fixed.
+- `uv run pre-commit install`. Git hooks are shared by every worktree of a clone, so installing them
+  before `.pre-commit-config.yaml` and `tools/check.py` are on `main` would block commits and pushes
+  on every branch that lacks them.
+- Creating the `goop-nightly` scheduled task: the nightly tests `origin/main`, which needs
+  `uv.lock` and `tools/check.py` first.
+- The permission allow list for the unattended runs. The owner adds it; Claude doesn't change its own
+  permission settings.
 
 **Phase 2: types and invariants (1-2 sessions)**
 - The mypy steps in 5.3, fixing what each step finds.

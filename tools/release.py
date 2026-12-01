@@ -126,7 +126,7 @@ def pyinstaller(onefile: bool) -> Path:
     try:
         import PyInstaller  # noqa: F401
     except ImportError:
-        raise ReleaseError("PyInstaller isn't installed: .venv\\Scripts\\python -m pip install -e .[build]") from None
+        raise ReleaseError("PyInstaller isn't installed: uv sync --extra build") from None
     step("Building with PyInstaller")
     bundle = BUNDLE_PARENT / APP
     shutil.rmtree(bundle, ignore_errors=True)

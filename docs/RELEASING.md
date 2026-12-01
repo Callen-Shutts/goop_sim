@@ -6,10 +6,11 @@ The whole pipeline is one script: `tools/release.py`.
 ## One-time setup
 
 ```
-.venv\Scripts\python -m pip install -e ".[build]"
+uv sync --extra build
 ```
 
-That adds PyInstaller, which bundles Python, pygame-ce and the game into a folder with
+A plain `uv sync` later removes it again; run this one instead while you make builds. That adds
+PyInstaller, which bundles Python, pygame-ce and the game into a folder with
 `GoopSim.exe`. Players need nothing installed.
 
 ## Channels

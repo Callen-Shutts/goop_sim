@@ -1,4 +1,10 @@
+import os
+
 import pytest
+
+# No test opens a real window or sound device. Set before any test module imports pygame.
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 
 @pytest.fixture(autouse=True)
