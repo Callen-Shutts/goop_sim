@@ -4,7 +4,7 @@ from goop_sim.sim.chemistry import parse
 from goop_sim.sim.equipment import Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
 from goop_sim.sim.network import Network, Port
 from goop_sim.ui.geometry import port_pos, rect_of
-from goop_sim.ui.layout import READOUT_ROOM, TAG_ROOM, back_edges, tidy
+from goop_sim.ui.layout import back_edges, tidy
 
 ORIGIN = (80, 360)
 
@@ -27,7 +27,11 @@ def apply(net):
 
 
 def test_series_chain_is_straight_and_left_to_right():
-    tank, pump, reactor = Tank("TK", pos=(500, 600)), Pump("P", pos=(100, 100)), Reactor("R", reaction=parse("A>B"), pos=(300, 500))
+    tank, pump, reactor = (
+        Tank("TK", pos=(500, 600)),
+        Pump("P", pos=(100, 100)),
+        Reactor("R", reaction=parse("A>B"), pos=(300, 500)),
+    )
     net, feed, product, _waste = plant(tank, pump, reactor)
     net.connect(Port(feed, "out"), Port(tank, "in"))
     net.connect(Port(tank, "out"), Port(pump, "in"))
@@ -54,7 +58,15 @@ def test_recycle_flows_back_and_outlets_end_up_last():
     net.connect(Port(split, "out", 1), Port(waste, "in"))
     apply(net)
     assert back_edges(net) == {recycle}
-    assert feed.pos[0] < tank.pos[0] < pump.pos[0] < column.pos[0] < split.pos[0] < product.pos[0] == waste.pos[0]
+    assert (
+        feed.pos[0]
+        < tank.pos[0]
+        < pump.pos[0]
+        < column.pos[0]
+        < split.pos[0]
+        < product.pos[0]
+        == waste.pos[0]
+    )
 
 
 def test_unpiped_units_are_parked_above_the_plant():
@@ -98,7 +110,13 @@ def test_random_tangles_flow_right_without_overlaps():
         kinds = [Tank, Pump, Pump, Reactor, Separator, Splitter, Mixer, Pump, Tank]
         units = []
         for i, cls in enumerate(rng.sample(kinds, rng.randint(3, len(kinds)))):
-            kw = {"reaction": parse("A>B")} if cls is Reactor else {"top": {"A": 0.9}} if cls is Separator else {}
+            kw = (
+                {"reaction": parse("A>B")}
+                if cls is Reactor
+                else {"top": {"A": 0.9}}
+                if cls is Separator
+                else {}
+            )
             units.append(cls(f"U{i}", pos=(rng.randint(100, 900), rng.randint(100, 600)), **kw))
         net, feed, product, waste = plant(*units)
         outs = [Port(eq, "out", i) for eq in [feed, *units] for i in range(eq.n_out)]
@@ -112,7 +130,11 @@ def test_random_tangles_flow_right_without_overlaps():
         for pipe in net.pipes:
             if pipe not in back:
                 assert pipe.out.equipment.pos[0] < pipe.into.equipment.pos[0], seed
-        assert all(feed.pos[0] < eq.pos[0] for eq in net.equipment if eq is not feed and any(eq in (p.out.equipment, p.into.equipment) for p in net.pipes)), seed
+        assert all(
+            feed.pos[0] < eq.pos[0]
+            for eq in net.equipment
+            if eq is not feed and any(eq in (p.out.equipment, p.into.equipment) for p in net.pipes)
+        ), seed
         assert product.pos[0] == waste.pos[0] >= max(eq.pos[0] for eq in units), seed
         rects = [(eq, rect_of(eq).inflate(0, 2 * 20)) for eq in net.equipment]
         for i, (a, ra) in enumerate(rects):
@@ -154,7 +176,9 @@ def test_long_plant_wraps_into_rows_that_fit_the_view():
             for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
                 if y1 == y2:
                     seg = (min(x1, x2), y1, abs(x2 - x1) + 1, 1)
-                    assert not any(rect_of(eq).colliderect(seg) for eq in net.equipment if eq not in (a, b)), pipe
+                    assert not any(
+                        rect_of(eq).colliderect(seg) for eq in net.equipment if eq not in (a, b)
+                    ), pipe
         else:  # within a row: still left to right
             assert a.pos[0] < b.pos[0]
 

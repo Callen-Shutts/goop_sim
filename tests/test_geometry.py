@@ -40,7 +40,9 @@ def test_parallel_pipes_get_separate_lanes():
     p1 = net.connect(Port(a, "out"), Port(b, "in"))
     p2 = net.connect(Port(c, "out"), Port(d, "in"))
     routes = route_pipes(net.pipes)
-    leg = lambda pipe: next(x1 for (x1, y1), (x2, y2) in zip(routes[pipe][0], routes[pipe][0][1:]) if x1 == x2 and y1 != y2)
+    leg = lambda pipe: next(
+        x1 for (x1, y1), (x2, y2) in zip(routes[pipe][0], routes[pipe][0][1:]) if x1 == x2 and y1 != y2
+    )
     assert abs(leg(p1) - leg(p2)) >= LANE
 
 

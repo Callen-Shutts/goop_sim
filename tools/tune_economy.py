@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import economy_sim as sim  # noqa: E402
+import economy_sim as sim
 
 GRID = {
     "BASE_PAY": [500, 600, 700],

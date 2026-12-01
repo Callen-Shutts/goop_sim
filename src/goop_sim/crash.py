@@ -61,7 +61,7 @@ def tell_player(path: Path | None) -> None:
 
             ctypes.windll.user32.MessageBoxW(None, message, "Goop Sim crashed", 0x10)  # MB_ICONERROR
             return
-        except Exception:  # noqa: BLE001 - fall through to stderr
+        except Exception:
             pass
     if sys.stderr is not None:
         print(message, file=sys.stderr)

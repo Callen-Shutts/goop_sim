@@ -5,13 +5,13 @@ import os
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 
-import pygame  # noqa: E402
+import pygame
 
-from goop_sim.content import solver  # noqa: E402
-from goop_sim.run import saves  # noqa: E402
-from goop_sim.run.contract import BONUS_FORFEIT, BONUS_PAY, MAX_BONUS_PURITY, make_bonus  # noqa: E402
-from goop_sim.run.state import RunState  # noqa: E402
-from goop_sim.sim.stream import Stream  # noqa: E402
+from goop_sim.content import solver
+from goop_sim.run import saves
+from goop_sim.run.contract import BONUS_FORFEIT, BONUS_PAY, MAX_BONUS_PURITY, make_bonus
+from goop_sim.run.state import RunState
+from goop_sim.sim.stream import Stream
 
 
 def paid_run(seed):

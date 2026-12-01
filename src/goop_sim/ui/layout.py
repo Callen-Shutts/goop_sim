@@ -128,7 +128,9 @@ def _spread(items) -> dict:
             if b[2] >= a_last_y + offs[b[0]] - offs[a[1]] - 1e-9:
                 break
             first, last = a[0], b[1]
-            y = sum(items[k][1] - (offs[k] - offs[first]) for k in range(first, last + 1)) / (last - first + 1)
+            y = sum(items[k][1] - (offs[k] - offs[first]) for k in range(first, last + 1)) / (
+                last - first + 1
+            )
             blocks[-2:] = [[first, last, y]]
     out = {}
     for first, last, y in blocks:
@@ -146,7 +148,9 @@ def _wrap(columns, xs, widths, y, forward, back, layer, aspect) -> list[tuple[fl
     bottom = [max(y[k] + _extent(k)[1] for k in col) for col in columns]
     left = [xs[i] - widths[i] / 2 for i in range(n)]
     right = [xs[i] + widths[i] / 2 for i in range(n)]
-    crossing = [sum(1 for p in forward if layer[p.out.equipment] <= c < layer[p.into.equipment]) for c in range(n)]
+    crossing = [
+        sum(1 for p in forward if layer[p.out.equipment] <= c < layer[p.into.equipment]) for c in range(n)
+    ]
 
     def rows_of(cuts):
         starts = [0, *cuts]
@@ -161,7 +165,9 @@ def _wrap(columns, xs, widths, y, forward, back, layer, aspect) -> list[tuple[fl
         for r, (s, e) in enumerate(rows):
             height += max(bottom[s : e + 1]) - min(top[s : e + 1])
             if r < len(rows) - 1:
-                loops = sum(1 for p in back if s <= layer[p.out.equipment] <= e or s <= layer[p.into.equipment] <= e)
+                loops = sum(
+                    1 for p in back if s <= layer[p.out.equipment] <= e or s <= layer[p.into.equipment] <= e
+                )
                 gap = ROW_GAP + LANE * (loops + crossing[e])
                 gaps.append(gap)
                 height += gap
@@ -171,7 +177,10 @@ def _wrap(columns, xs, widths, y, forward, back, layer, aspect) -> list[tuple[fl
         """Rows read like lines of text: none short except maybe the last."""
         widths_ = [right[e] - left[s] for s, e in rows_of(cuts)]
         widest = max(widths_)
-        return all(w >= MIN_ROW_SHARE * widest for w in widths_[:-1]) and widths_[-1] >= MIN_LAST_ROW_SHARE * widest
+        return (
+            all(w >= MIN_ROW_SHARE * widest for w in widths_[:-1])
+            and widths_[-1] >= MIN_LAST_ROW_SHARE * widest
+        )
 
     def score(cuts):
         if cuts and not balanced(cuts):
@@ -327,7 +336,14 @@ def bounds(net: Network):
             continue
         w, h = size_of(eq)
         x, y = eq.pos
-        rects.append((x - w / 2 - 30, y - h / 2 - TAG_ROOM - 16, x + w / 2 + 70, y + h / 2 + READOUT_ROOM + 30))
+        rects.append(
+            (x - w / 2 - 30, y - h / 2 - TAG_ROOM - 16, x + w / 2 + 70, y + h / 2 + READOUT_ROOM + 30)
+        )
     if not rects:
         return None
-    return min(r[0] for r in rects), min(r[1] for r in rects), max(r[2] for r in rects), max(r[3] for r in rects)
+    return (
+        min(r[0] for r in rects),
+        min(r[1] for r in rects),
+        max(r[2] for r in rects),
+        max(r[3] for r in rects),
+    )

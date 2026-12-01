@@ -45,7 +45,9 @@ class TitleScene(Scene):
 
     def button_rect(self, i: int) -> pygame.Rect:
         w, _h = self.size
-        return pygame.Rect(w // 2 - BUTTON_W // 2, self.menu_top() + i * (BUTTON_H + BUTTON_GAP), BUTTON_W, BUTTON_H)
+        return pygame.Rect(
+            w // 2 - BUTTON_W // 2, self.menu_top() + i * (BUTTON_H + BUTTON_GAP), BUTTON_W, BUTTON_H
+        )
 
     def slots_origin(self) -> tuple[int, int]:
         return self.size[0] // 2 - ROW_W // 2, self.menu_top() - 20
@@ -156,7 +158,9 @@ class TitleScene(Scene):
         if self.page == "main":
             self.draw_banner(surface)
         else:
-            widgets.draw_text(surface, self.huge, (w // 2, max(50, self.menu_top() - 200)), "GOOP SIM", theme.TAG_TEXT)
+            widgets.draw_text(
+                surface, self.huge, (w // 2, max(50, self.menu_top() - 200)), "GOOP SIM", theme.TAG_TEXT
+            )
         if self.page == "main":
             self.draw_main(surface)
         elif self.page == "new":
@@ -184,19 +188,34 @@ class TitleScene(Scene):
         level = glass.height * (0.55 + 0.1 * (pygame.math.Vector2(1, 0).rotate(self.t * 40).y))
         pygame.draw.rect(surface, widgets.mix(a, b, 0.5), (glass.x, glass.bottom - level, glass.width, level))
         widgets.draw_text(surface, self.huge, (w // 2, top + 20), "GOOP SIM", theme.TAG_TEXT)
-        widgets.draw_text(surface, self.mid, (w // 2, top + 62), "A CHEMICAL ENGINEERING ROGUELIKE", theme.MUTED)
+        widgets.draw_text(
+            surface, self.mid, (w // 2, top + 62), "A CHEMICAL ENGINEERING ROGUELIKE", theme.MUTED
+        )
 
     def draw_main(self, surface) -> None:
         for i, (label, action) in enumerate(MAIN):
             rect = self.button_rect(i)
             usable = action != "continue" or self.latest is not None
             hover = rect.collidepoint(self.mouse) and usable
-            fill = theme.KEY_ACTIVE if action == "continue" and usable else theme.KEY if usable else theme.KEY_DISABLED
+            fill = (
+                theme.KEY_ACTIVE
+                if action == "continue" and usable
+                else theme.KEY
+                if usable
+                else theme.KEY_DISABLED
+            )
             text = label
             if action == "continue" and self.latest:
                 text = f"CONTINUE  ·  {self.latest.summary}"
-            widgets.draw_button(surface, self.mid, rect, text,
-                                fill, theme.TEXT if usable else theme.MUTED, theme.TAG_TEXT if hover else theme.KEY_EDGE)
+            widgets.draw_button(
+                surface,
+                self.mid,
+                rect,
+                text,
+                fill,
+                theme.TEXT if usable else theme.MUTED,
+                theme.TAG_TEXT if hover else theme.KEY_EDGE,
+            )
         if self.latest:
             sub = f"{self.latest.label}  ·  SEED {self.latest.seed}  ·  {saves.age_text(self.latest.saved_at).upper()}"
             r = self.button_rect(0)
@@ -214,11 +233,26 @@ class TitleScene(Scene):
         pygame.draw.rect(surface, theme.VALUE_BOX, seed)
         pygame.draw.rect(surface, theme.VALUE_EDGE, seed, 1)
         caret = "_" if int(self.t * 2) % 2 == 0 else " "
-        widgets.draw_text(surface, self.big, (seed.x + 12, seed.centery), (self.seed_text or "RANDOM") + caret, theme.VALUE_TEXT, "midleft")
+        widgets.draw_text(
+            surface,
+            self.big,
+            (seed.x + 12, seed.centery),
+            (self.seed_text or "RANDOM") + caret,
+            theme.VALUE_TEXT,
+            "midleft",
+        )
         widgets.draw_button(surface, self.mid, self.random_rect(), "RANDOM", theme.KEY)
-        widgets.draw_text(surface, self.font, (w // 2, top + 96), "Type a seed to replay a run's chemistry and dealt equipment, or leave it random.", theme.MUTED)
+        widgets.draw_text(
+            surface,
+            self.font,
+            (w // 2, top + 96),
+            "Type a seed to replay a run's chemistry and dealt equipment, or leave it random.",
+            theme.MUTED,
+        )
         if self.autosave.ok:
-            warn = f"Starting a new run replaces the autosave ({self.autosave.summary}). Manual slots are kept."
+            warn = (
+                f"Starting a new run replaces the autosave ({self.autosave.summary}). Manual slots are kept."
+            )
             widgets.draw_text(surface, self.font, (w // 2, top + 118), warn, theme.WARN)
         widgets.draw_button(surface, self.mid, self.new_back_rect(), "BACK  [ESC]", theme.KEY)
         widgets.draw_button(surface, self.mid, self.start_rect(), "START  [ENTER]", theme.KEY_ACTIVE)

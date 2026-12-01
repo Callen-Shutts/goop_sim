@@ -6,9 +6,18 @@ from goop_sim.sim.stream import Stream
 
 # Target delivery of the level's new product, before capping to what the rolled chemistry can yield.
 BASE_QUANTITY = {1: 3000, 2: 1500, 3: 1000, 4: 800}
-MAX_YIELD_SHARE = 0.35  # never ask for more than this share of the theoretical max yield (all orders together)
+MAX_YIELD_SHARE = (
+    0.35  # never ask for more than this share of the theoretical max yield (all orders together)
+)
 BASE_PURITY = 0.75
-SIDE_ORDER_PURITIES = [0.6, 0.65, 0.7, 0.8, 0.85, 0.9]  # extra orders can be looser or stricter than the main one
+SIDE_ORDER_PURITIES = [
+    0.6,
+    0.65,
+    0.7,
+    0.8,
+    0.85,
+    0.9,
+]  # extra orders can be looser or stricter than the main one
 SIDE_ORDER_SHARE = (0.3, 0.6)  # extra order size relative to the main one
 FEED_GAL = 15_000  # generous: tuning a plant live wastes feed
 
@@ -122,7 +131,11 @@ class Contract:
         """Raw feeds supplied beyond what was rolled (RunState.ensure_feed)."""
         if not self.rolled_feeds:
             return []
-        return [s for s, st in self.feeds.items() if st.total() > self.rolled_feeds.get(s, Stream()).total() * 1.01]
+        return [
+            s
+            for s, st in self.feeds.items()
+            if st.total() > self.rolled_feeds.get(s, Stream()).total() * 1.01
+        ]
 
 
 @dataclass
@@ -142,7 +155,14 @@ class Payout:
         return round(max(self.floor, raw) - self.bought_fee)
 
 
-def settle(contract: Contract, purities: list[float], offspec_gal: float, spill_gal: float, steam: float = 0.0, bought: float = 0.0) -> Payout:
+def settle(
+    contract: Contract,
+    purities: list[float],
+    offspec_gal: float,
+    spill_gal: float,
+    steam: float = 0.0,
+    bought: float = 0.0,
+) -> Payout:
     """`purities[i]` is the average purity of what order i accepted. Each order's bonus share is
     weighted by its size. `steam` is the columns' duty (Network.steam); `bought` is the dollars
     of bought feed drawn."""
@@ -199,7 +219,7 @@ def make_contract(level: int, chem: Chemistry, rng: random.Random, min_orders: i
         o.quantity_gal = max(100, round(o.quantity_gal * scale * rng.uniform(0.9, 1.1), -2))
 
     # Each raw material through its own inlet, in proportion to what the orders use.
-    need = {s: 0.0 for s in chem.raws_at(level)}
+    need = dict.fromkeys(chem.raws_at(level), 0.0)
     for o in orders:
         for s, v in chem.breakdown(o.species).items():
             need[s] += o.quantity_gal * v
@@ -220,7 +240,9 @@ CONTAM_MAX = {2: 0.08, 3: 0.11}  # most of the feed the contaminant can be; 0.15
 CONTAM_MIN = 0.03
 
 
-def contaminate(stream: Stream, raw: str, level: int, extra: int, chem: Chemistry, ordered: set, rng: random.Random) -> None:
+def contaminate(
+    stream: Stream, raw: str, level: int, extra: int, chem: Chemistry, ordered: set, rng: random.Random
+) -> None:
     """Maybe swap part of a raw feed for a contaminant: waste, another raw material, or a product
     the plant already makes (never one this contract orders). Never on contract 1; likelier and
     dirtier as contracts go on, and always past the end of the chain."""
@@ -228,7 +250,11 @@ def contaminate(stream: Stream, raw: str, level: int, extra: int, chem: Chemistr
     if rng.random() >= chance:
         return
     step = min(level, len(chem.chain))
-    options = [chem.waste] + [s for s in chem.raws_at(level) if s != raw] + [p for p in chem.products[: step - 1] if p not in ordered]
+    options = (
+        [chem.waste]
+        + [s for s in chem.raws_at(level) if s != raw]
+        + [p for p in chem.products[: step - 1] if p not in ordered]
+    )
     dirt = rng.choice(options)
     share = rng.uniform(max(CONTAM_MIN, 0.05 if extra else 0.0), CONTAM_MAX.get(level, 0.15))
     total = stream.total()
@@ -242,7 +268,9 @@ BUY_STOCK = (0.8, 1.4)  # stock relative to what the orders need at 100% convers
 BUY_COST = (0.3, 0.6)  # buying all that need costs this share of the contract's base pay
 
 
-def offer_intermediate(level: int, chem: Chemistry, orders: list[Order], base: float, rng: random.Random) -> Bought | None:
+def offer_intermediate(
+    level: int, chem: Chemistry, orders: list[Order], base: float, rng: random.Random
+) -> Bought | None:
     """Make or buy: maybe offer an earlier product the orders are made from as a priced extra
     inlet. Never one they ask for (you could just resell it) and never a reactant of the
     contract's own new reaction (you could skip straight to it): only something further

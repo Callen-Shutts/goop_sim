@@ -85,9 +85,16 @@ def rails(seed: int, levels: int = LEVELS, dt: float = DT, stop_at_failure: bool
             reason = "built"
         report.levels.append(
             Level(
-                level, res.ok, reason, contract.summary, bought, feed_scale(contract),
-                [round(p, 3) for p in plan.purities], [round(p, 3) for p in res.purities],
-                [round(d) for d in res.delivered], res.note,
+                level,
+                res.ok,
+                reason,
+                contract.summary,
+                bought,
+                feed_scale(contract),
+                [round(p, 3) for p in plan.purities],
+                [round(p, 3) for p in res.purities],
+                [round(d) for d in res.delivered],
+                res.note,
             )
         )
         if not res.ok and stop_at_failure:
@@ -105,7 +112,9 @@ def _rails_args(args):
     return rails(*args)
 
 
-def run_many(runs: int, levels: int = LEVELS, dt: float = DT, seed0: int = 0, jobs: int | None = None) -> list[RunReport]:
+def run_many(
+    runs: int, levels: int = LEVELS, dt: float = DT, seed0: int = 0, jobs: int | None = None
+) -> list[RunReport]:
     seeds = [(s, levels, dt) for s in range(seed0, seed0 + runs)]
     if jobs == 1:
         return [rails(*a) for a in seeds]
@@ -125,7 +134,9 @@ def summary(reports: list[RunReport], levels: int = LEVELS) -> str:
     if reasons:
         lines.append("why: " + ", ".join(f"{k}: {v}" for k, v in reasons.most_common()))
     lines.append("")
-    lines.append("contract | runs reaching it | beaten | NEEDED bought before it (mean, max) | feed topped up (share, max x)")
+    lines.append(
+        "contract | runs reaching it | beaten | NEEDED bought before it (mean, max) | feed topped up (share, max x)"
+    )
     for lv in range(1, levels + 1):
         rows = [r.levels[lv - 1] for r in reports if len(r.levels) >= lv]
         if not rows:
@@ -144,7 +155,9 @@ def summary(reports: list[RunReport], levels: int = LEVELS) -> str:
         lines.append("failures (reproduce with --seed N):")
         for r in fails[:25]:
             lv = r.levels[-1]
-            lines.append(f"  seed {r.seed} contract #{lv.level} [{lv.reason}] {lv.contract}  plan {lv.plan_purity} real {lv.real_purity} delivered {lv.delivered}  {lv.note}")
+            lines.append(
+                f"  seed {r.seed} contract #{lv.level} [{lv.reason}] {lv.contract}  plan {lv.plan_purity} real {lv.real_purity} delivered {lv.delivered}  {lv.note}"
+            )
     return "\n".join(lines)
 
 
@@ -163,8 +176,10 @@ def main() -> int:
         r = rails(args.seed, args.levels, args.dt, stop_at_failure=False)
         print(f"seed {r.seed}: feed {r.feed}, chain {r.chain}")
         for lv in r.levels:
-            print(f"  #{lv.level} {'OK  ' if lv.ok else 'FAIL'} {lv.reason:6} {lv.contract}  NEEDED bought {lv.needed_bought}, "
-                  f"feed x{lv.feed_scale}  plan {lv.plan_purity} real {lv.real_purity} delivered {lv.delivered} {lv.note}")
+            print(
+                f"  #{lv.level} {'OK  ' if lv.ok else 'FAIL'} {lv.reason:6} {lv.contract}  NEEDED bought {lv.needed_bought}, "
+                f"feed x{lv.feed_scale}  plan {lv.plan_purity} real {lv.real_purity} delivered {lv.delivered} {lv.note}"
+            )
         return 0 if r.stuck_at is None else 1
     t0 = time.time()
     reports = run_many(args.runs, args.levels, args.dt, args.seed0, args.jobs)

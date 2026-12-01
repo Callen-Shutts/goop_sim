@@ -4,15 +4,15 @@ import os
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 
-import pygame  # noqa: E402
-import pytest  # noqa: E402
+import pygame
+import pytest
 
-from goop_sim import settings  # noqa: E402
-from goop_sim.game import Game  # noqa: E402
-from goop_sim.scenes import play, store  # noqa: E402
-from goop_sim.sim.equipment import Pump, Separator  # noqa: E402
-from goop_sim.sim.network import Port  # noqa: E402
-from goop_sim.ui.geometry import route_pipes  # noqa: E402
+from goop_sim import settings
+from goop_sim.game import Game
+from goop_sim.scenes import play, store
+from goop_sim.sim.equipment import Pump, Separator
+from goop_sim.sim.network import Port
+from goop_sim.ui.geometry import route_pipes
 
 
 @pytest.fixture

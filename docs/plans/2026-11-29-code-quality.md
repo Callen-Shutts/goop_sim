@@ -710,7 +710,7 @@ Outline of `tools/nightly.py`:
 Started by the Claude scheduled tasks goop-nightly and goop-weekly (section 7.4); runs fine by hand.
 """
 
-HOME = Path(os.environ["LOCALAPPDATA"]) / "goop_sim_ci"   # runs/<date>/, latest.md, state.json, the worktree
+HOME = Path(os.environ["LOCALAPPDATA"]) / "goop_sim_ci"  # runs/<date>/, latest.md, state.json, the worktree
 KEEP_RUNS = 30
 
 # 1. git fetch; compare origin/main with state.json's last commit; exit if unchanged (unless --force/--weekly)
@@ -971,22 +971,37 @@ the repository is public or private no longer matters for cost.
 
 tools/nightly.py runs `--gate` from this same file in a clean checkout every night."""
 
-LAYER_GATES = {"sim": 95, "content": 92, "run": 90, "ui": 75, "scenes": 65}  # branch coverage, %; only ever raised
-RULES_PATHS = ["src/goop_sim/sim", "src/goop_sim/content", "src/goop_sim/run/contract.py", "src/goop_sim/run/state.py"]
+LAYER_GATES = {
+    "sim": 95,
+    "content": 92,
+    "run": 90,
+    "ui": 75,
+    "scenes": 65,
+}  # branch coverage, %; only ever raised
+RULES_PATHS = [
+    "src/goop_sim/sim",
+    "src/goop_sim/content",
+    "src/goop_sim/run/contract.py",
+    "src/goop_sim/run/state.py",
+]
 STATE = Path(".git/goop-check")  # pass cache: last passing tree hash, last rules-check hashes
 
 STEPS = {  # cheapest first, so most failures show in seconds
-    "lint":   [["ruff", "check", "."], ["ruff", "format", "--check", "."], ["lint-imports"]],
-    "types":  [["mypy"]],
-    "tests":  [["pytest", "--cov", "--cov-report=xml", "--cov-report=html"]]
-              + [["coverage", "report", f"--include=src/goop_sim/{layer}/*", f"--fail-under={gate}"]
-                 for layer, gate in LAYER_GATES.items()],
-    "diff":   [["diff-cover", "coverage.xml", "--compare-branch=main", "--fail-under=80"]],
+    "lint": [["ruff", "check", "."], ["ruff", "format", "--check", "."], ["lint-imports"]],
+    "types": [["mypy"]],
+    "tests": [["pytest", "--cov", "--cov-report=xml", "--cov-report=html"]]
+    + [
+        ["coverage", "report", f"--include=src/goop_sim/{layer}/*", f"--fail-under={gate}"]
+        for layer, gate in LAYER_GATES.items()
+    ],
+    "diff": [["diff-cover", "coverage.xml", "--compare-branch=main", "--fail-under=80"]],
     "newest": [["pytest", "-q"]],  # run inside .venv-newest (UV_PROJECT_ENVIRONMENT), no coverage
-    "e2e":    [["pytest", "-m", "e2e"],
-               [sys.executable, "-m", "goop_sim", "--new", "--seed", "1", "--windowed", "--frames", "300"]],
-              # then: uv build, install the wheel into a fresh venv, run the same launch smoke from it
-    "rules":  [[sys.executable, "tools/beatability.py", "--runs", "300"]],  # only if RULES_PATHS changed
+    "e2e": [
+        ["pytest", "-m", "e2e"],
+        [sys.executable, "-m", "goop_sim", "--new", "--seed", "1", "--windowed", "--frames", "300"],
+    ],
+    # then: uv build, install the wheel into a fresh venv, run the same launch smoke from it
+    "rules": [[sys.executable, "tools/beatability.py", "--runs", "300"]],  # only if RULES_PATHS changed
 }
 
 # --gate: refuse if tracked files have uncommitted changes; exit 0 at once if HEAD^{tree} already

@@ -45,9 +45,18 @@ def make_reactor(rng: random.Random, namer: Namer, chem: Chemistry, reaction: Re
     return reactor
 
 
-def make_column(rng: random.Random, namer: Namer, chem: Chemistry, stages=(10, 12, 14, 16), rated=(100, 150, 200, 300)) -> Separator:
+def make_column(
+    rng: random.Random, namer: Namer, chem: Chemistry, stages=(10, 12, 14, 16), rated=(100, 150, 200, 300)
+) -> Separator:
     """A tray column: distils by the run's volatility ladder at a cut the player sets."""
-    return Separator(namer("C"), props=chem.props, stages=rng.choice(stages), rated_gpm=rng.choice(rated), cut=default_cut(chem), trait="column.standard")
+    return Separator(
+        namer("C"),
+        props=chem.props,
+        stages=rng.choice(stages),
+        rated_gpm=rng.choice(rated),
+        cut=default_cut(chem),
+        trait="column.standard",
+    )
 
 
 def default_cut(chem: Chemistry, species: str | None = None) -> int:
@@ -62,8 +71,16 @@ def default_cut(chem: Chemistry, species: str | None = None) -> int:
     return max(sides)[1]
 
 
-def make_decanter(rng: random.Random, namer: Namer, chem: Chemistry, leak=(0.03, 0.06), rated=(200, 300)) -> Decanter:
-    return Decanter(namer("D"), props=chem.props, leak=round(rng.uniform(*leak), 3), rated_gpm=rng.choice(rated), trait="decanter.standard")
+def make_decanter(
+    rng: random.Random, namer: Namer, chem: Chemistry, leak=(0.03, 0.06), rated=(200, 300)
+) -> Decanter:
+    return Decanter(
+        namer("D"),
+        props=chem.props,
+        leak=round(rng.uniform(*leak), 3),
+        rated_gpm=rng.choice(rated),
+        trait="decanter.standard",
+    )
 
 
 def make_splitter(rng: random.Random, namer: Namer, chem: Chemistry) -> Splitter:

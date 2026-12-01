@@ -139,7 +139,7 @@ def read_meta(slot: str) -> SlotInfo:
         if header.get("version") != SAVE_VERSION:
             return SlotInfo(slot, "incompatible")
         return SlotInfo(slot, "ok", **header["meta"])
-    except Exception:  # noqa: BLE001 - any unreadable file is just a damaged save
+    except Exception:
         return SlotInfo(slot, "damaged")
 
 
@@ -166,7 +166,7 @@ def load(slot: str):
             payload = pickle.load(f)
     except SaveError:
         raise
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         raise SaveError(f"{LABELS[slot]} is damaged") from exc
     run = payload["run"]
     run.resume()

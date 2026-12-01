@@ -6,7 +6,6 @@ from goop_sim.run.state import RunState
 from goop_sim.scenes import play, store
 from goop_sim.scenes.play import PlayScene
 
-
 AUTO_LAYOUT_HEIGHT = 864  # the automatic UI scale aims for a layout about this tall
 
 
@@ -63,8 +62,15 @@ class Game:
         try:
             if self.fullscreen:
                 return pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
-            desk = pygame.display.get_desktop_sizes()[0] if pygame.display.get_desktop_sizes() else settings.WINDOWED_SIZE
-            size = (min(settings.WINDOWED_SIZE[0], int(desk[0] * 0.9)), min(settings.WINDOWED_SIZE[1], int(desk[1] * 0.9)))
+            desk = (
+                pygame.display.get_desktop_sizes()[0]
+                if pygame.display.get_desktop_sizes()
+                else settings.WINDOWED_SIZE
+            )
+            size = (
+                min(settings.WINDOWED_SIZE[0], int(desk[0] * 0.9)),
+                min(settings.WINDOWED_SIZE[1], int(desk[1] * 0.9)),
+            )
             return pygame.display.set_mode(size, pygame.RESIZABLE)
         except pygame.error:  # e.g. headless drivers
             return pygame.display.set_mode(settings.MIN_SIZE)
@@ -124,7 +130,10 @@ class Game:
         """Show the frame: drawn straight into the window, or scaled up (or down) to it."""
         if self.frame is not None:
             size = self.window.get_size()
-            whole = abs(self.scale - round(self.scale)) < 1e-6 and size == (self.frame.get_width() * round(self.scale), self.frame.get_height() * round(self.scale))
+            whole = abs(self.scale - round(self.scale)) < 1e-6 and size == (
+                self.frame.get_width() * round(self.scale),
+                self.frame.get_height() * round(self.scale),
+            )
             (pygame.transform.scale if whole else pygame.transform.smoothscale)(self.frame, size, self.window)
         pygame.display.flip()
 

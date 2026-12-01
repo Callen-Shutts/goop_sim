@@ -4,26 +4,35 @@ from contextlib import contextmanager
 import pygame
 
 from goop_sim import settings
+from goop_sim.content.parts import PARTS as PART_LIST
 from goop_sim.run import saves
 from goop_sim.run.history import History
 from goop_sim.run.state import RunState
 from goop_sim.scenes.base import Scene
-from goop_sim.sim.equipment import REFLUX_MAX, REFLUX_MIN, REFLUX_STEP, Decanter, Outlet, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import (
+    REFLUX_MAX,
+    REFLUX_MIN,
+    REFLUX_STEP,
+    Decanter,
+    Outlet,
+    Pump,
+    Separator,
+    Splitter,
+    Tank,
+)
 from goop_sim.sim.network import Port
 from goop_sim.ui import theme, widgets
-from goop_sim.content.parts import PARTS as PART_LIST
-from goop_sim.ui.layout import bounds, tidy
 from goop_sim.ui.geometry import (
     GRID,
     PORT_RADIUS,
     all_ports,
     dist_to_segment,
-    pipe_points,
     port_pos,
     rect_of,
     route_pipes,
     snap,
 )
+from goop_sim.ui.layout import bounds, tidy
 
 CANVAS_TOP = theme.TOOLBAR_HEIGHT
 CLICK_SLOP = 4
@@ -50,19 +59,37 @@ def relayout(width: int, height: int) -> None:
     CANVAS_RIGHT = W - theme.PANEL_WIDTH
     CANVAS_BOTTOM = H - theme.BOTTOM_BAR
     CANVAS_W, CANVAS_H = CANVAS_RIGHT, CANVAS_BOTTOM - CANVAS_TOP
-    FACEPLATE = pygame.Rect(CANVAS_RIGHT + 8, CANVAS_BOTTOM - theme.FACEPLATE_HEIGHT - 8, theme.PANEL_WIDTH - 16, theme.FACEPLATE_HEIGHT)
+    FACEPLATE = pygame.Rect(
+        CANVAS_RIGHT + 8,
+        CANVAS_BOTTOM - theme.FACEPLATE_HEIGHT - 8,
+        theme.PANEL_WIDTH - 16,
+        theme.FACEPLATE_HEIGHT,
+    )
     PARTS = pygame.Rect(CANVAS_RIGHT + 8, FACEPLATE.top - 74, theme.PANEL_WIDTH - 16, 66)
-    INVENTORY = pygame.Rect(CANVAS_RIGHT + 8, CANVAS_TOP + 28, theme.PANEL_WIDTH - 16, PARTS.top - CANVAS_TOP - 36)
+    INVENTORY = pygame.Rect(
+        CANVAS_RIGHT + 8, CANVAS_TOP + 28, theme.PANEL_WIDTH - 16, PARTS.top - CANVAS_TOP - 36
+    )
 
 
 relayout(*settings.MIN_SIZE)
 
 
 _ARROWS = (pygame.K_UP, pygame.K_DOWN, pygame.K_LEFT, pygame.K_RIGHT)
-_TUNABLE = (Pump, Splitter, Tank, Separator)  # wheel and arrows nudge the setpoint (a tank's level SP, a column's cut)
+_TUNABLE = (
+    Pump,
+    Splitter,
+    Tank,
+    Separator,
+)  # wheel and arrows nudge the setpoint (a tank's level SP, a column's cut)
 _PAN_KEYS = {
-    pygame.K_w: (0, -1), pygame.K_s: (0, 1), pygame.K_a: (-1, 0), pygame.K_d: (1, 0),
-    pygame.K_UP: (0, -1), pygame.K_DOWN: (0, 1), pygame.K_LEFT: (-1, 0), pygame.K_RIGHT: (1, 0),
+    pygame.K_w: (0, -1),
+    pygame.K_s: (0, 1),
+    pygame.K_a: (-1, 0),
+    pygame.K_d: (1, 0),
+    pygame.K_UP: (0, -1),
+    pygame.K_DOWN: (0, 1),
+    pygame.K_LEFT: (-1, 0),
+    pygame.K_RIGHT: (1, 0),
 }
 
 _PART_ICONS = {p.key: p.build(lambda prefix: prefix) for p in PART_LIST}  # one unit per part, for icons
@@ -122,7 +149,9 @@ class PlayScene(Scene):
     def place_fixtures(self):
         mid = (CANVAS_TOP + CANVAS_BOTTOM) // 2
         spots = {self.run.waste: (CANVAS_RIGHT - 80, mid + 150)}
-        for outlet, dy in zip(self.run.products, (-230, -110, 10)):  # PRODUCT, PRODUCT 2, PRODUCT 3, top to bottom
+        for outlet, dy in zip(
+            self.run.products, (-230, -110, 10)
+        ):  # PRODUCT, PRODUCT 2, PRODUCT 3, top to bottom
             spots[outlet] = (CANVAS_RIGHT - 80, mid + dy)
         for eq, pos in spots.items():
             if eq.pos is None:
@@ -198,7 +227,12 @@ class PlayScene(Scene):
         bw, bh = b[2] - b[0], b[3] - b[1]
         if only_if_needed:
             vw, vh = self.view_size()
-            if b[0] >= self.cam[0] and b[1] >= self.cam[1] and b[2] <= self.cam[0] + vw and b[3] <= self.cam[1] + vh:
+            if (
+                b[0] >= self.cam[0]
+                and b[1] >= self.cam[1]
+                and b[2] <= self.cam[0] + vw
+                and b[3] <= self.cam[1] + vh
+            ):
                 return
         fits = [z for z in ZOOMS if z <= max_zoom and bw * z <= CANVAS_W and bh * z <= CANVAS_H]
         self.zoom = fits[-1] if fits else ZOOMS[0]
@@ -333,7 +367,13 @@ class PlayScene(Scene):
                 return {"scene": "store"}
             if self.run.restarts_left <= 0:
                 return None
-        return {"scene": "play", "cam": list(self.cam), "zoom": self.zoom, "speed": self.speed, "running": self.running}
+        return {
+            "scene": "play",
+            "cam": list(self.cam),
+            "zoom": self.zoom,
+            "speed": self.speed,
+            "running": self.running,
+        }
 
     def restore(self, record: dict) -> None:
         """Put the view back as it was saved. The plant comes back paused, whatever it was doing."""
@@ -472,7 +512,11 @@ class PlayScene(Scene):
             f"OFF-SPEC REJECTED  {run.offspec_total:,.0f} GAL",
             f"SPILLED            {run.spill_total:,.0f} GAL",
         ]
-        empty = [name for name, f in run.feeds.items() if f.stocked_gal > 0 and not f.price and f.stock.total() < 1.0]
+        empty = [
+            name
+            for name, f in run.feeds.items()
+            if f.stocked_gal > 0 and not f.price and f.stock.total() < 1.0
+        ]
         if empty:
             lines.append(f"RAN DRY: {', '.join(empty)}")
         if run.restarts_left > 0:
@@ -482,7 +526,7 @@ class PlayScene(Scene):
             cost = run.fail_bonus()
             kind = "bonus_failed"
             title, button = "BONUS CONTRACT FAILED", "BACK TO STORE"
-            lines.append(f"FORFEIT".ljust(32) + f"-${cost:>6,}")
+            lines.append("FORFEIT".ljust(32) + f"-${cost:>6,}")
             lines.append("Your plant stays as it is for the next contract.")
         else:
             title, button = "RUN OVER", "NEW RUN"
@@ -571,7 +615,9 @@ class PlayScene(Scene):
                 if target is None and self.in_canvas(self.mouse):
                     target = self.equipment_at(self.wmouse)
                 self.return_to_inventory(target)
-            elif event.key in _PAN_KEYS and not (event.key in _ARROWS and isinstance(self.selected, _TUNABLE)):
+            elif event.key in _PAN_KEYS and not (
+                event.key in _ARROWS and isinstance(self.selected, _TUNABLE)
+            ):
                 dx, dy = _PAN_KEYS[event.key]
                 self.pan_by(dx * PAN_STEP, dy * PAN_STEP)
             elif event.key in (pygame.K_UP, pygame.K_RIGHT):
@@ -769,9 +815,22 @@ class PlayScene(Scene):
         elif not self.drag and not self.slider and not self.pan:
             part = self.part_at(self.mouse)
             if part is not None:
-                widgets.draw_tooltip(surface, self.font, self.mouse, [f"{part.title.upper()}  ${part.price}", part.blurb, "Click to buy; it goes to the inventory."])
+                widgets.draw_tooltip(
+                    surface,
+                    self.font,
+                    self.mouse,
+                    [
+                        f"{part.title.upper()}  ${part.price}",
+                        part.blurb,
+                        "Click to buy; it goes to the inventory.",
+                    ],
+                )
                 return
-            hover = hover_eq if self.in_canvas(self.mouse) else (None if self.sell_mode else self.card_at(self.mouse))
+            hover = (
+                hover_eq
+                if self.in_canvas(self.mouse)
+                else (None if self.sell_mode else self.card_at(self.mouse))
+            )
             if hover and hover is not self.selected:
                 lines = widgets.details(hover)
                 spilled = net.spilled_by(hover) if hover in net.equipment else 0.0
@@ -799,7 +858,9 @@ class PlayScene(Scene):
         for eq in net.equipment:
             hot = self.pending if self.pending and self.pending.equipment is eq else None
             spec = eq.spec if isinstance(eq, Outlet) else None
-            widgets.draw_equipment(surface, self.font, eq, highlight=hot, selected=eq is self.selected, spec=spec)
+            widgets.draw_equipment(
+                surface, self.font, eq, highlight=hot, selected=eq is self.selected, spec=spec
+            )
         self.draw_spills(surface)
         wx, wy = self.wmouse
         if self.pending:
@@ -831,7 +892,9 @@ class PlayScene(Scene):
                 pygame.draw.ellipse(surface, color, puddle)
                 pygame.draw.ellipse(surface, theme.ALARM, puddle, 1)
                 pygame.draw.circle(surface, theme.ALARM, (x, y), PORT_RADIUS + 3, 2)
-                widgets.draw_value_box(surface, self.font, (x + 58, y + 8), f"SPILL {gpm:,.0f} GPM", theme.ALARM, theme.ALARM)
+                widgets.draw_value_box(
+                    surface, self.font, (x + 58, y + 8), f"SPILL {gpm:,.0f} GPM", theme.ALARM, theme.ALARM
+                )
             else:
                 if key not in net.equipment:
                     continue
@@ -840,29 +903,56 @@ class PlayScene(Scene):
                     pygame.draw.rect(surface, theme.ALARM, rect.inflate(12, 12), 2)
                 # Below the unit's readouts, or above its tag when that would run off the canvas.
                 y = rect.bottom + 54
-                widgets.draw_value_box(surface, self.font, (rect.centerx, y), f"SPILL {gpm:,.0f} GPM", theme.ALARM, theme.ALARM)
-                widgets.draw_text(surface, self.font, (rect.centerx, y + 18), net.spill_reason(key), theme.ALARM)
+                widgets.draw_value_box(
+                    surface, self.font, (rect.centerx, y), f"SPILL {gpm:,.0f} GPM", theme.ALARM, theme.ALARM
+                )
+                widgets.draw_text(
+                    surface, self.font, (rect.centerx, y + 18), net.spill_reason(key), theme.ALARM
+                )
 
     def draw_header(self, surface):
         run, c = self.run, self.run.contract
         pygame.draw.rect(surface, theme.PANEL, (0, 0, W, CANVAS_TOP))
         pygame.draw.line(surface, theme.PANEL_EDGE, (0, CANVAS_TOP - 1), (W, CANVAS_TOP - 1))
         label = "BONUS" if run.in_bonus else f"CONTRACT {run.level}"
-        widgets.draw_text(surface, self.mid, (14, CANVAS_TOP // 2), label, theme.WARN if run.in_bonus else theme.TAG_TEXT, "midleft")
+        widgets.draw_text(
+            surface,
+            self.mid,
+            (14, CANVAS_TOP // 2),
+            label,
+            theme.WARN if run.in_bonus else theme.TAG_TEXT,
+            "midleft",
+        )
         # One block per order: product and purity spec, progress bar, gallons on-spec so far.
         x = 130
         width = 250 if len(c.orders) > 1 else 420
         for order, outlet in zip(c.orders, run.products):
             color = theme.SPECIES.get(order.species, theme.OK)
-            label = widgets.draw_text(surface, self.mid, (x, CANVAS_TOP // 2), f"{order.species} {order.purity:.0%}+", color, "midleft")
+            label = widgets.draw_text(
+                surface,
+                self.mid,
+                (x, CANVAS_TOP // 2),
+                f"{order.species} {order.purity:.0%}+",
+                color,
+                "midleft",
+            )
             done = order.delivered(outlet)
             bar = pygame.Rect(label.right + 8, 13, width - (label.width + 8) - 92, 14)
             widgets.draw_bar(surface, bar, done / order.quantity_gal, color)
             text = theme.OK if done >= order.quantity_gal else theme.VALUE_TEXT
-            widgets.draw_text(surface, self.font, (bar.right + 6, bar.centery), f"{done:,.0f}/{order.quantity_gal:,.0f}", text, "midleft")
+            widgets.draw_text(
+                surface,
+                self.font,
+                (bar.right + 6, bar.centery),
+                f"{done:,.0f}/{order.quantity_gal:,.0f}",
+                text,
+                "midleft",
+            )
             x += width
         rej, spill = run.offspec_total, run.spill_total
-        cash = widgets.draw_text(surface, self.mid, (W - 14, CANVAS_TOP // 2), f"${run.money:,}", theme.WARN, "midright")
+        cash = widgets.draw_text(
+            surface, self.mid, (W - 14, CANVAS_TOP // 2), f"${run.money:,}", theme.WARN, "midright"
+        )
         pay = run.preview_payout()
         bought = f"  BOUGHT ${pay.bought_fee:,.0f}" if c.bought else ""
         waste = f"OFF-SPEC {rej:,.0f}  SPILL {spill:,.0f}  STEAM ${pay.steam_fee:,.0f}{bought}  EST PAY ${pay.total:,}"
@@ -870,11 +960,17 @@ class PlayScene(Scene):
         widgets.draw_text(surface, self.font, (cash.left - 18, CANVAS_TOP // 2), waste, color, "midright")
 
     def draw_panel(self, surface):
-        pygame.draw.rect(surface, theme.PANEL, (CANVAS_RIGHT, CANVAS_TOP, theme.PANEL_WIDTH, CANVAS_BOTTOM - CANVAS_TOP))
+        pygame.draw.rect(
+            surface, theme.PANEL, (CANVAS_RIGHT, CANVAS_TOP, theme.PANEL_WIDTH, CANVAS_BOTTOM - CANVAS_TOP)
+        )
         pygame.draw.line(surface, theme.PANEL_EDGE, (CANVAS_RIGHT, CANVAS_TOP), (CANVAS_RIGHT, CANVAS_BOTTOM))
-        widgets.draw_text(surface, self.mid, (CANVAS_RIGHT + 12, CANVAS_TOP + 14), "INVENTORY", theme.TAG_TEXT, "midleft")
+        widgets.draw_text(
+            surface, self.mid, (CANVAS_RIGHT + 12, CANVAS_TOP + 14), "INVENTORY", theme.TAG_TEXT, "midleft"
+        )
         if self.max_scroll():
-            widgets.draw_text(surface, self.font, (W - 12, CANVAS_TOP + 14), "wheel to scroll", theme.MUTED, "midright")
+            widgets.draw_text(
+                surface, self.font, (W - 12, CANVAS_TOP + 14), "wheel to scroll", theme.MUTED, "midright"
+            )
         surface.set_clip(INVENTORY)
         for i, item in enumerate(self.run.inventory):
             if self.drag and self.drag["eq"] is item and self.drag["moved"]:
@@ -882,23 +978,44 @@ class PlayScene(Scene):
             rect = self.card_rect(i)
             hot = rect.collidepoint(self.mouse) and INVENTORY.collidepoint(self.mouse)
             if self.sell_mode:
-                widgets.draw_mini_card(surface, (self.small, self.font), rect, item, hot=hot, footer=f"SELL ${self.run.sell_price(item):,}", footer_color=theme.ALARM)
+                widgets.draw_mini_card(
+                    surface,
+                    (self.small, self.font),
+                    rect,
+                    item,
+                    hot=hot,
+                    footer=f"SELL ${self.run.sell_price(item):,}",
+                    footer_color=theme.ALARM,
+                )
                 veil = pygame.Surface(rect.size, pygame.SRCALPHA)
-                pygame.draw.rect(veil, (90, 10, 10, 90) if hot else (40, 0, 0, 70), veil.get_rect(), border_radius=7)
+                pygame.draw.rect(
+                    veil, (90, 10, 10, 90) if hot else (40, 0, 0, 70), veil.get_rect(), border_radius=7
+                )
                 surface.blit(veil, rect.topleft)
             else:
-                widgets.draw_mini_card(surface, (self.small, self.font), rect, item, hot=hot, selected=item is self.selected)
+                widgets.draw_mini_card(
+                    surface, (self.small, self.font), rect, item, hot=hot, selected=item is self.selected
+                )
         surface.set_clip(None)
         if not self.run.inventory:
             widgets.draw_text(surface, self.font, INVENTORY.center, "(all equipment placed)", theme.MUTED)
         text, ok, left = self.toast
         if left > 0:  # notice from the parts bin / sell mode, over the bottom of the inventory
             lines = widgets.wrap(self.font, text, INVENTORY.width - 16)[:2]
-            box = pygame.Rect(INVENTORY.x, INVENTORY.bottom - 10 - 16 * len(lines), INVENTORY.width, 10 + 16 * len(lines))
+            box = pygame.Rect(
+                INVENTORY.x, INVENTORY.bottom - 10 - 16 * len(lines), INVENTORY.width, 10 + 16 * len(lines)
+            )
             pygame.draw.rect(surface, theme.VALUE_BOX, box)
             pygame.draw.rect(surface, theme.OK if ok else theme.ALARM, box, 1)
             for k, line in enumerate(lines):
-                widgets.draw_text(surface, self.font, (box.x + 8, box.y + 5 + 16 * k), line, theme.OK if ok else theme.ALARM, "topleft")
+                widgets.draw_text(
+                    surface,
+                    self.font,
+                    (box.x + 8, box.y + 5 + 16 * k),
+                    line,
+                    theme.OK if ok else theme.ALARM,
+                    "topleft",
+                )
         self.draw_parts(surface)
         self.draw_faceplate(surface)
 
@@ -924,10 +1041,18 @@ class PlayScene(Scene):
             pygame.draw.rect(surface, theme.TAG_TEXT if hot and can else theme.CARD_EDGE, r, 1)
             icon = pygame.Rect(r.x + 4, r.y + 3, r.width - 8, r.height - 20)
             widgets.draw_icon(surface, _PART_ICONS[part.key], icon)
-            widgets.draw_text(surface, self.font, (r.centerx, r.bottom - 8), f"${part.price}", theme.WARN if can else theme.MUTED)
+            widgets.draw_text(
+                surface,
+                self.font,
+                (r.centerx, r.bottom - 8),
+                f"${part.price}",
+                theme.WARN if can else theme.MUTED,
+            )
             self.controls.append((r, lambda _p, part=part: self.buy_part(part), None))
         sell = self.part_rect(len(PART_LIST))
-        widgets.draw_button(surface, self.font, sell, "SELL", theme.KEY_DANGER if self.sell_mode else theme.KEY)
+        widgets.draw_button(
+            surface, self.font, sell, "SELL", theme.KEY_DANGER if self.sell_mode else theme.KEY
+        )
         self.controls.append((sell, lambda _p: self.toggle_sell(), None))
 
     def draw_faceplate(self, surface):
@@ -940,7 +1065,15 @@ class PlayScene(Scene):
             widgets.draw_button(surface, self.font, back, "TO INV [DEL]", theme.KEY_DANGER)
             self.controls.append((back, lambda _p, e=eq: self.return_to_inventory(e), None))
         if eq is None:
-            for i, line in enumerate(["Click a unit to inspect", "and tune it here.", "", "Wheel over a pump, splitter,", "tank or column to adjust it."]):
+            for i, line in enumerate(
+                [
+                    "Click a unit to inspect",
+                    "and tune it here.",
+                    "",
+                    "Wheel over a pump, splitter,",
+                    "tank or column to adjust it.",
+                ]
+            ):
                 widgets.draw_text(surface, self.font, (x, y + 4 + i * 18), line, theme.MUTED, "topleft")
             return
         if isinstance(eq, Pump):
@@ -948,7 +1081,9 @@ class PlayScene(Scene):
             fill, label = (theme.KEY_ACTIVE, "RUNNING") if eq.running else (theme.KEY_DANGER, "STOPPED")
             widgets.draw_button(surface, self.font, btn, label, fill)
             self.controls.append((btn, lambda _p, p=eq: p.toggle(), None))
-            widgets.draw_value_box(surface, self.font, (btn.right + 52, btn.centery), f"PV {eq.flow_gpm:4.0f}")
+            widgets.draw_value_box(
+                surface, self.font, (btn.right + 52, btn.centery), f"PV {eq.flow_gpm:4.0f}"
+            )
             tank = self.net.controller_of(eq) if eq in self.net.equipment else None
             if tank is not None:  # cascade: the tank's level controller sets this pump's flow
                 lines = [
@@ -959,7 +1094,14 @@ class PlayScene(Scene):
                     "set this pump's flow by hand.",
                 ]
                 for i, line in enumerate(lines):
-                    widgets.draw_text(surface, self.font, (x, y + 44 + i * 18), line, theme.OK if i == 0 else theme.MUTED, "topleft")
+                    widgets.draw_text(
+                        surface,
+                        self.font,
+                        (x, y + 44 + i * 18),
+                        line,
+                        theme.OK if i == 0 else theme.MUTED,
+                        "topleft",
+                    )
                 return
             self._slider(
                 surface,
@@ -979,7 +1121,13 @@ class PlayScene(Scene):
             self.controls.append((btn, lambda _p, t=eq: t.toggle_level_control(), None))
             widgets.draw_value_box(surface, self.font, (btn.right + 52, btn.centery), f"PV {eq.level:4.0%}")
             if not eq.level_control:
-                lines = ["Level control off: the pump", "on the outlet runs at its own", "setpoint, so the level drifts.", "", f"CAP {eq.capacity_gal:,.0f} GAL"]
+                lines = [
+                    "Level control off: the pump",
+                    "on the outlet runs at its own",
+                    "setpoint, so the level drifts.",
+                    "",
+                    f"CAP {eq.capacity_gal:,.0f} GAL",
+                ]
                 for i, line in enumerate(lines):
                     widgets.draw_text(surface, self.font, (x, y + 44 + i * 18), line, theme.MUTED, "topleft")
                 return
@@ -1012,7 +1160,9 @@ class PlayScene(Scene):
         elif isinstance(eq, Separator) and eq.distills:
             self.draw_column_controls(surface, eq, x, y, w)
         elif isinstance(eq, Splitter):
-            widgets.draw_text(surface, self.font, (x, y + 6), "Share of flow to TOP outlet", theme.MUTED, "topleft")
+            widgets.draw_text(
+                surface, self.font, (x, y + 6), "Share of flow to TOP outlet", theme.MUTED, "topleft"
+            )
             self._slider(
                 surface,
                 y + 42,
@@ -1043,7 +1193,14 @@ class PlayScene(Scene):
         widgets.draw_text(surface, self.mid, (x + w // 2, y + 9), f"CUT {light} | {heavy}", theme.VALUE_TEXT)
         widgets.draw_text(surface, self.font, (x + w // 2, y + 24), f"ALPHA {alpha:g}", color)
         key_split = eq.top[light]
-        widgets.draw_text(surface, self.font, (x, y + 36), f"{eq.stages:.0f} STAGES  EFF {eq.effective_stages():.0f}  KEYS {key_split:.0%}", theme.TEXT, "topleft")
+        widgets.draw_text(
+            surface,
+            self.font,
+            (x, y + 36),
+            f"{eq.stages:.0f} STAGES  EFF {eq.effective_stages():.0f}  KEYS {key_split:.0%}",
+            theme.TEXT,
+            "topleft",
+        )
 
         def nudge_reflux(steps, c=eq):
             c.set_reflux(c.reflux + steps * REFLUX_STEP)
@@ -1092,7 +1249,12 @@ class PlayScene(Scene):
         x = 8
         keys = [
             ("MENU [ESC]", self.game.open_menu, theme.KEY, 96),
-            ("PAUSE  [SPACE]" if self.running else "RUN  [SPACE]", self.toggle_run, theme.KEY_ACTIVE if self.running else theme.KEY, 160),
+            (
+                "PAUSE  [SPACE]" if self.running else "RUN  [SPACE]",
+                self.toggle_run,
+                theme.KEY_ACTIVE if self.running else theme.KEY,
+                160,
+            ),
             (f"SPEED {self.speed}x  [F]", self.cycle_speed, theme.KEY, 130),
             (
                 f"RESTART ({self.run.restarts_left})",
@@ -1111,8 +1273,12 @@ class PlayScene(Scene):
             self.controls.append((rect, lambda _p, a=action: a(), None))
             x += width + 8
         state = "RUNNING" if self.running else "PAUSED"
-        img = widgets.draw_text(surface, self.font, (x + 8, top + 14), state, theme.OK if self.running else theme.MUTED, "midleft")
-        widgets.draw_text(surface, self.font, (img.right + 14, top + 14), f"ZOOM {self.zoom:.0%}", theme.TAG_TEXT, "midleft")
+        img = widgets.draw_text(
+            surface, self.font, (x + 8, top + 14), state, theme.OK if self.running else theme.MUTED, "midleft"
+        )
+        widgets.draw_text(
+            surface, self.font, (img.right + 14, top + 14), f"ZOOM {self.zoom:.0%}", theme.TAG_TEXT, "midleft"
+        )
         hint = "Wheel zoom | drag/WASD pan | Del: to inventory"
         widgets.draw_text(surface, self.font, (x + 8, top + 33), hint, theme.MUTED, "midleft")
 
@@ -1121,14 +1287,18 @@ class PlayScene(Scene):
         rect = self.legend_rect()
         widgets.draw_frame(surface, self.font, rect, "REACTIONS")
         for i, reaction in enumerate(reactions):
-            widgets.draw_text(surface, self.font, (rect.x + 10, rect.y + 26 + i * 18), reaction.label, theme.TEXT, "topleft")
+            widgets.draw_text(
+                surface, self.font, (rect.x + 10, rect.y + 26 + i * 18), reaction.label, theme.TEXT, "topleft"
+            )
         bottom = rect.bottom - (self.LADDER_ROOM if self.run.chem.props is not None else 0)
         x = rect.x + 10
         for species, color in theme.SPECIES.items():
             chip = pygame.Rect(x, bottom - 20, 12, 12)
             pygame.draw.rect(surface, color, chip)
             label = f"{species} WASTE" if species == self.run.chem.waste else species
-            widgets.draw_text(surface, self.font, (chip.right + 4, chip.centery), label, theme.TEXT, "midleft")
+            widgets.draw_text(
+                surface, self.font, (chip.right + 4, chip.centery), label, theme.TEXT, "midleft"
+            )
             x += 35
         if self.run.chem.props is not None:
             self.draw_ladder(surface, pygame.Rect(rect.x + 10, bottom, rect.width - 20, self.LADDER_ROOM))
@@ -1137,7 +1307,14 @@ class PlayScene(Scene):
         """The run's boiling order, lightest left: species chips with the relative volatility
         between neighbours (green easy, amber hard, red: always together), aqueous species ringed."""
         props = self.run.chem.props
-        widgets.draw_text(surface, self.font, (area.x, area.y + 2), "VOLATILITY  LIGHT > HEAVY   O = AQUEOUS", theme.MUTED, "topleft")
+        widgets.draw_text(
+            surface,
+            self.font,
+            (area.x, area.y + 2),
+            "VOLATILITY  LIGHT > HEAVY   O = AQUEOUS",
+            theme.MUTED,
+            "topleft",
+        )
         y = area.y + 26
         gap = min(40, (area.width - 16 * len(props.ladder) - 14) // max(1, len(props.alpha)))
         x = area.x
@@ -1162,11 +1339,23 @@ class PlayScene(Scene):
         good = self.result["kind"] == "met"
         pygame.draw.rect(surface, theme.PANEL, box)
         pygame.draw.rect(surface, theme.OK if good else theme.ALARM, box, 2)
-        widgets.draw_text(surface, self.big, (box.centerx, box.y + 32), self.result["title"], theme.OK if good else theme.ALARM)
+        widgets.draw_text(
+            surface,
+            self.big,
+            (box.centerx, box.y + 32),
+            self.result["title"],
+            theme.OK if good else theme.ALARM,
+        )
         y = box.y + 70
         for line in self.result["lines"]:
             widgets.draw_text(surface, self.font, (box.x + 40, y), line, theme.TEXT, "topleft")
             y += 20
-        widgets.draw_button(surface, self.mid, self.continue_rect(), self.result["button"], theme.KEY_ACTIVE if good else theme.KEY)
+        widgets.draw_button(
+            surface,
+            self.mid,
+            self.continue_rect(),
+            self.result["button"],
+            theme.KEY_ACTIVE if good else theme.KEY,
+        )
         if self.result.get("alt"):
             widgets.draw_button(surface, self.mid, self.alt_rect(), self.result["alt"], theme.KEY)

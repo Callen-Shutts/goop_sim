@@ -3,24 +3,29 @@ import statistics
 
 import pytest
 
-from goop_sim.content.archetypes import ARCHETYPES, CATALOG, RARITIES, archetype_of, make, rarity_weights, roll_rarity, sold
+from goop_sim.content.archetypes import (
+    ARCHETYPES,
+    CATALOG,
+    RARITIES,
+    archetype_of,
+    make,
+    rarity_weights,
+    roll_rarity,
+    sold,
+)
 from goop_sim.content.equipment import Namer, make_column, make_pump, make_reactor, make_tank, price_of
 from goop_sim.content.store import (
     MARKUP,
     SALE_DISCOUNT,
     SLOTS,
-    Offer,
     Stat,
     compare,
-    contract_item,
     delta_text,
     item_price,
     sell_price,
     stats,
-    stock_store,
 )
 from goop_sim.content.upgrades import TYPES, UPGRADE_TYPES, Upgrade, roll_upgrade
-from goop_sim.run.contract import Contract, Order
 from goop_sim.run.state import RunState
 from goop_sim.sim.chemistry import generate_chemistry, parse
 from goop_sim.sim.equipment import Decanter, Mixer, Pump, Reactor, Separator, Splitter, Tank
@@ -49,7 +54,15 @@ def primary(eq):
 
 
 def test_every_sold_archetype_builds_a_tagged_unit_of_its_kind():
-    kinds = {"pump": Pump, "tank": Tank, "reactor": Reactor, "column": Separator, "decanter": Decanter, "splitter": Splitter, "mixer": Mixer}
+    kinds = {
+        "pump": Pump,
+        "tank": Tank,
+        "reactor": Reactor,
+        "column": Separator,
+        "decanter": Decanter,
+        "splitter": Splitter,
+        "mixer": Mixer,
+    }
     for arch in sold():
         for rarity in RARITIES:
             eq = build(arch.key, rarity)
@@ -64,7 +77,12 @@ def test_standard_archetypes_are_dealt_not_sold():
     for kind in ("pump", "tank", "reactor", "column", "splitter", "mixer"):
         assert ARCHETYPES[f"{kind}.standard"] not in sold()
     rng, chem, namer = chem_and_tools()
-    for eq in (make_pump(rng, namer, chem), make_tank(rng, namer, chem), make_reactor(rng, namer, chem, chem.chain[0]), make_column(rng, namer, chem)):
+    for eq in (
+        make_pump(rng, namer, chem),
+        make_tank(rng, namer, chem),
+        make_reactor(rng, namer, chem, chem.chain[0]),
+        make_column(rng, namer, chem),
+    ):
         assert eq.trait.endswith(".standard") and eq.rarity == "common"
 
 
@@ -176,19 +194,23 @@ def test_upgrades_never_fit_fixed_units_and_rarer_is_stronger():
     for t in TYPES:
         assert not Upgrade(t, "rare").fits(run.feed)
         assert list(t.strength) == sorted(t.strength)
-        assert list(t.price)[RARITIES.index(t.min_rarity):] == sorted(t.price[RARITIES.index(t.min_rarity):])
+        assert list(t.price)[RARITIES.index(t.min_rarity) :] == sorted(
+            t.price[RARITIES.index(t.min_rarity) :]
+        )
 
 
 def test_every_upgrade_previews_and_applies_on_a_fitting_unit():
     units = {
-        "reactor": Reactor("R", reaction=parse("A>B"), conversion=0.6, rated_gpm=100, side=parse("A>W"), side_conversion=0.1),
+        "reactor": Reactor(
+            "R", reaction=parse("A>B"), conversion=0.6, rated_gpm=100, side=parse("A>W"), side_conversion=0.1
+        ),
         "column": Separator("C", props=generate_chemistry(random.Random(0)).props, stages=12, rated_gpm=100),
         "decanter": Decanter("D", props=generate_chemistry(random.Random(0)).props, rated_gpm=100),
         "pump": Pump("P", min_gpm=20, max_gpm=200),
         "tank": Tank("T", capacity_gal=2000),
     }
     for t in TYPES:
-        for rarity in RARITIES[RARITIES.index(t.min_rarity):]:
+        for rarity in RARITIES[RARITIES.index(t.min_rarity) :]:
             up = Upgrade(t, rarity)
             for kind in t.kinds:
                 eq = units[kind]
@@ -312,7 +334,9 @@ def test_the_fix_is_the_cheapest_that_works_and_never_strands_the_plant():
         if unmet is None:
             continue
         kit = backstop_kit(run.rng, run.chem, contract, have)
-        assert not solver.solve(have + kit, run.chem, contract, first=True).purity_unmet  # purities are capped to this
+        assert not solver.solve(
+            have + kit, run.chem, contract, first=True
+        ).purity_unmet  # purities are capped to this
         item, reserve = fixing_item(random.Random(seed), run.chem, Namer(), 2, unmet, have, contract, kit, 2)
         assert len(reserve) <= 2
         assert not solver.solve(have + [item] + reserve, run.chem, contract, first=True).purity_unmet
@@ -463,7 +487,10 @@ def test_compare_against_best_owned_of_the_same_kind():
     (flow, best_flow), (turndown, best_turn) = rows
     assert best_flow == 600 and best_turn == pytest.approx(0.95)
     assert delta_text(flow, best_flow) == ("-33% VS BEST", -1)
-    assert delta_text(turndown, best_turn) == ("SAME AS BEST", 0)  # 20-400 has the same 95% turndown as 10-200
+    assert delta_text(turndown, best_turn) == (
+        "SAME AS BEST",
+        0,
+    )  # 20-400 has the same 95% turndown as 10-200
 
 
 def test_reactors_compare_only_within_a_reaction():

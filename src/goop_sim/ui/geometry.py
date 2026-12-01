@@ -2,7 +2,18 @@ import math
 
 import pygame
 
-from goop_sim.sim.equipment import Decanter, Equipment, Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import (
+    Decanter,
+    Equipment,
+    Feed,
+    Mixer,
+    Outlet,
+    Pump,
+    Reactor,
+    Separator,
+    Splitter,
+    Tank,
+)
 from goop_sim.sim.network import Pipe, Port
 
 PORT_RADIUS = 6
@@ -166,7 +177,11 @@ def _segments(points):
 
 def _overlap(segs, taken) -> bool:
     """Any segment collinear-ish with a taken one (within a pipe width) and sharing length."""
-    return any(abs(c - tc) < LANE - 1 and min(hi, thi) - max(lo, tlo) > 2 for c, lo, hi in segs for tc, tlo, thi in taken)
+    return any(
+        abs(c - tc) < LANE - 1 and min(hi, thi) - max(lo, tlo) > 2
+        for c, lo, hi in segs
+        for tc, tlo, thi in taken
+    )
 
 
 def lay_out_pipes(pipes: list[Pipe], max_lanes: int = 8, obstacles=()) -> dict[Pipe, list[tuple[int, int]]]:
@@ -218,7 +233,11 @@ def route_pipes(pipes: list[Pipe], obstacles=()) -> dict[Pipe, tuple[list, list]
                 lo, hi = sorted((a[0], b[0]))
                 d = 1 if b[0] > a[0] else -1
                 xs = sorted(
-                    {x for other, x, y0, y1 in verticals if other is not pipe and lo + HOP_RADIUS < x < hi - HOP_RADIUS and y0 < y < y1},
+                    {
+                        x
+                        for other, x, y0, y1 in verticals
+                        if other is not pipe and lo + HOP_RADIUS < x < hi - HOP_RADIUS and y0 < y < y1
+                    },
                     reverse=d < 0,
                 )
                 last = None

@@ -75,13 +75,17 @@ def check_version(version: str, channel: str) -> None:
     """A staged build's version must be well formed and match its channel."""
     match = VERSION_RE.match(version)
     if not match:
-        raise ReleaseError(f"pyproject.toml version {version!r} should look like 0.2.0, 0.2.0a1, 0.2.0b1 or 0.2.0rc1")
+        raise ReleaseError(
+            f"pyproject.toml version {version!r} should look like 0.2.0, 0.2.0a1, 0.2.0b1 or 0.2.0rc1"
+        )
     if channel == "dev":
         return
     implied = CHANNEL_OF_SUFFIX[match.group(1)]
     if implied != channel:
-        raise ReleaseError(f"version {version} is a {implied} version, not {channel}. Set the version in "
-                           f"pyproject.toml first (e.g. {example_version(version, channel)}) and commit it.")
+        raise ReleaseError(
+            f"version {version} is a {implied} version, not {channel}. Set the version in "
+            f"pyproject.toml first (e.g. {example_version(version, channel)}) and commit it."
+        )
 
 
 def example_version(version: str, channel: str) -> str:
@@ -95,14 +99,18 @@ def check_tree(version: str, channel: str, allow_dirty: bool) -> tuple[str, bool
     dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
     if channel != "dev":
         if dirty and not allow_dirty:
-            raise ReleaseError("the git tree has uncommitted changes. A shared build must be reproducible from a "
-                               "commit: commit first (or pass --allow-dirty if you really mean it).")
+            raise ReleaseError(
+                "the git tree has uncommitted changes. A shared build must be reproducible from a "
+                "commit: commit first (or pass --allow-dirty if you really mean it)."
+            )
         tag = f"v{version}"
         if git_ok("rev-parse", "-q", "--verify", f"refs/tags/{tag}"):
             tagged = git("rev-list", "-n", "1", tag)
             if tagged != git("rev-parse", "HEAD"):
-                raise ReleaseError(f"{tag} was already released from another commit. Bump the version in "
-                                   f"pyproject.toml (e.g. the next a/b/rc number) and commit it.")
+                raise ReleaseError(
+                    f"{tag} was already released from another commit. Bump the version in "
+                    f"pyproject.toml (e.g. the next a/b/rc number) and commit it."
+                )
     return commit, dirty
 
 
@@ -132,16 +140,27 @@ def pyinstaller(onefile: bool) -> Path:
     shutil.rmtree(bundle, ignore_errors=True)
     distpath = WORK / "onefile" if onefile else BUNDLE_PARENT
     cmd = [
-        sys.executable, "-m", "PyInstaller",
-        "--noconfirm", "--clean", "--log-level", "WARN",
-        "--name", APP,
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--noconfirm",
+        "--clean",
+        "--log-level",
+        "WARN",
+        "--name",
+        APP,
         "--windowed",  # no console window
         "--onefile" if onefile else "--onedir",
-        "--paths", str(SRC),
-        "--collect-submodules", "goop_sim",  # saves are pickles: every class must be importable
-        "--workpath", str(WORK),
-        "--specpath", str(WORK),
-        "--distpath", str(distpath),
+        "--paths",
+        str(SRC),
+        "--collect-submodules",
+        "goop_sim",  # saves are pickles: every class must be importable
+        "--workpath",
+        str(WORK),
+        "--specpath",
+        str(WORK),
+        "--distpath",
+        str(distpath),
         str(SRC / "goop_sim" / "__main__.py"),
     ]
     assets = ROOT / "assets"
@@ -169,8 +188,10 @@ def smoke_test(bundle: Path) -> None:
     try:
         result = subprocess.run([str(executable(bundle)), "--smoke-test"], env=env, timeout=SMOKE_TIMEOUT)
     except subprocess.TimeoutExpired:
-        raise ReleaseError(f"the built game didn't finish its smoke test in {SMOKE_TIMEOUT}s (an error dialog "
-                           "may be open; run the exe with --smoke-test by hand to see it)") from None
+        raise ReleaseError(
+            f"the built game didn't finish its smoke test in {SMOKE_TIMEOUT}s (an error dialog "
+            "may be open; run the exe with --smoke-test by hand to see it)"
+        ) from None
     if result.returncode != 0:
         detail = log.read_text(encoding="utf-8") if log.exists() else "(no smoke log was written)"
         raise ReleaseError(f"the built game failed its smoke test (exit {result.returncode}):\n{detail}")
@@ -184,7 +205,9 @@ def previous_tag(version: str) -> str | None:
         return None
 
 
-def release_notes(name: str, version: str, channel: str, commit: str, dirty: bool, built: str, sha: str) -> str:
+def release_notes(
+    name: str, version: str, channel: str, commit: str, dirty: bool, built: str, sha: str
+) -> str:
     prev = previous_tag(version)
     span = f"{prev}..HEAD" if prev else "HEAD"
     log = git("log", span, "--no-merges", "--pretty=format:- %s (%h)", *([] if prev else ["-n", "25"]))
@@ -208,12 +231,16 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def package(bundle: Path, name: str, version: str, channel: str, commit: str, dirty: bool, built: str) -> Path:
+def package(
+    bundle: Path, name: str, version: str, channel: str, commit: str, dirty: bool, built: str
+) -> Path:
     step("Packaging")
     readme = Template(README.read_text(encoding="utf-8")).safe_substitute(
-        version=version, channel=channel, commit=commit + ("-dirty" if dirty else ""), built=built)
-    (bundle / "README-PLAYTEST.txt").write_text(readme.replace("\n", "\r\n") if sys.platform == "win32" else readme,
-                                                encoding="utf-8", newline="")
+        version=version, channel=channel, commit=commit + ("-dirty" if dirty else ""), built=built
+    )
+    (bundle / "README-PLAYTEST.txt").write_text(
+        readme.replace("\n", "\r\n") if sys.platform == "win32" else readme, encoding="utf-8", newline=""
+    )
     OUT.mkdir(parents=True, exist_ok=True)
     zip_path = OUT / f"{name}.zip"
     zip_path.unlink(missing_ok=True)
@@ -221,18 +248,28 @@ def package(bundle: Path, name: str, version: str, channel: str, commit: str, di
     digest = sha256(zip_path)
     (OUT / f"{name}.sha256").write_text(f"{digest}  {zip_path.name}\n", encoding="utf-8")
     (OUT / f"{name}-notes.md").write_text(
-        release_notes(name, version, channel, commit, dirty, built, digest), encoding="utf-8")
+        release_notes(name, version, channel, commit, dirty, built, digest), encoding="utf-8"
+    )
     return zip_path
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--channel", choices=CHANNELS, default="dev")
-    parser.add_argument("--onefile", action="store_true",
-                        help="a single GoopSim.exe (slower to start, more antivirus false alarms) instead of a folder")
+    parser.add_argument(
+        "--onefile",
+        action="store_true",
+        help="a single GoopSim.exe (slower to start, more antivirus false alarms) instead of a folder",
+    )
     parser.add_argument("--skip-tests", action="store_true", help="dev builds only")
-    parser.add_argument("--allow-dirty", action="store_true", help="let a staged build include uncommitted changes")
-    parser.add_argument("--tag", action="store_true", help="after a staged build succeeds, tag the commit v<version>")
+    parser.add_argument(
+        "--allow-dirty", action="store_true", help="let a staged build include uncommitted changes"
+    )
+    parser.add_argument(
+        "--tag", action="store_true", help="after a staged build succeeds, tag the commit v<version>"
+    )
     args = parser.parse_args(argv)
 
     try:

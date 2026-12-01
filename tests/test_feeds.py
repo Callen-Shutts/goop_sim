@@ -13,8 +13,8 @@ from goop_sim.sim.chemistry import LATE_RAW, generate_chemistry
 from goop_sim.sim.equipment import Feed, Pump
 from goop_sim.sim.network import Port
 from goop_sim.sim.stream import Stream
-
-from tests.test_solver import contract as hand_contract, raw_feeds
+from tests.test_solver import contract as hand_contract
+from tests.test_solver import raw_feeds
 
 
 def seed_where(test, start=0):
@@ -43,7 +43,7 @@ def test_running_one_raw_dry_is_out_of_feed():
 
 
 def test_feeds_get_dirtier_but_contract_1_is_clean():
-    dirty = {level: 0 for level in range(1, 8)}
+    dirty = dict.fromkeys(range(1, 8), 0)
     shares = []
     for seed in range(60):
         rng = random.Random(seed)
@@ -99,7 +99,9 @@ def test_some_contracts_offer_an_intermediate_to_buy():
             assert level >= 2
             assert b.species in chem.products[: min(level, len(chem.chain)) - 1]  # already made by the plant
             assert b.species not in {o.species for o in c.orders}  # never resold straight
-            assert b.species not in chem.chain[min(level, len(chem.chain)) - 1].reactants  # never skips to the level's reaction
+            assert (
+                b.species not in chem.chain[min(level, len(chem.chain)) - 1].reactants
+            )  # never skips to the level's reaction
             assert b.price >= 0.05 and b.stream.total() >= 200
             assert 0.88 <= b.stream.fraction(b.species) <= 0.97
     assert 0.1 * 80 * 4 * BUY_CHANCE < offers < 80 * 4 * BUY_CHANCE
