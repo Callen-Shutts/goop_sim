@@ -1,6 +1,7 @@
 import pygame
 
 from goop_sim import prefs, settings
+from goop_sim.music import Music
 from goop_sim.run import saves
 from goop_sim.run.state import RunState
 from goop_sim.scenes import play, store
@@ -37,8 +38,10 @@ class Game:
     the very first launch opens the tutorial (see `first_launch`) and later ones the title screen."""
 
     def __init__(self, seed: int | None = None, fullscreen: bool | None = None, title: bool | None = None):
+        pygame.mixer.pre_init(44100, -16, 2, 2048)  # a bigger buffer than the default, so a slow frame doesn't crackle
         pygame.init()
         saved = prefs.load()
+        self.music = Music(saved["music_volume"])
         self.fullscreen = saved["fullscreen"] if fullscreen is None else fullscreen
         self.user_scale = saved["ui_scale"]  # None = automatic
         self.window = self._open_window()
@@ -137,6 +140,19 @@ class Game:
             (pygame.transform.scale if whole else pygame.transform.smoothscale)(self.frame, size, self.window)
         pygame.display.flip()
 
+    # -- music ------------------------------------------------------------
+
+    def set_music_volume(self, volume: int) -> None:
+        self.music.set_volume(volume)
+        prefs.save(music_volume=self.music.volume)
+
+    def toggle_music(self) -> None:
+        """M: music off, or back to the volume it had."""
+        self.set_music_volume(0 if self.music.volume else self.music.unmuted)
+        say = getattr(self.scene, "say", None)
+        if say:
+            say("Music on" if self.music.volume else "Music off")
+
     # -- run --------------------------------------------------------------
 
     def new_run(self, seed: int | None = None) -> None:
@@ -160,6 +176,7 @@ class Game:
         loaded) autosaves."""
         self.scene = scene
         self.overlay = None
+        self.music.play(scene.mood)
         if hasattr(scene, "on_resize"):
             scene.on_resize()
         self.autosave()
@@ -247,6 +264,8 @@ class Game:
             self.toggle_fullscreen()
         elif ctrl and event.key == pygame.K_q:
             self.quit()
+        elif event.key == pygame.K_m and not ctrl:
+            self.toggle_music()
         elif event.key == pygame.K_ESCAPE:
             self.escape(event)
         elif ctrl and event.key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
@@ -273,6 +292,7 @@ class Game:
 
     def update(self, dt: float) -> None:
         """One frame of logic. The pause menu stops the scene (and the plant) while it is open."""
+        self.music.update(dt)
         if self.overlay is not None:
             self.overlay.update(dt)
             return

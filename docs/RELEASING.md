@@ -124,10 +124,13 @@ Ways to hand out the zip, simplest first:
   (`butler push dist\releases\GoopSim-0.2.0b1-win64.zip <user>/goop-sim:windows-beta --userversion 0.2.0b1`).
   The itch app updates testers automatically and butler only uploads what changed.
 
+## Assets
+
+Everything in `assets/` (the soundtrack, about 18 MB) is bundled. It must be committed to get into a
+build; the smoke test fails if a track is missing.
+
 ## Later
 
-- Assets: `assets\` is empty today. Once it has files, the script bundles them, but the game
-  must load them via a path that works frozen (`sys._MEIPASS` when `sys.frozen`, else the repo).
 - An icon (`--icon`) and a Windows version resource (`--version-file`) for the exe.
 - There's no GitHub Actions, by design: builds and publishing run on the dev PC.
 - macOS/Linux builds: PyInstaller can't cross-compile, so each needs its own machine or CI

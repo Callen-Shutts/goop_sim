@@ -32,12 +32,18 @@ def run(frames: int = 60) -> None:
     try:
         import pygame
 
+        from goop_sim import music
         from goop_sim.game import Game
         from goop_sim.scenes.store import StoreScene
 
+        for name in {t for tracks in music.PLAYLISTS.values() for t in tracks}:  # the bundle has the soundtrack
+            if not music.track_path(name).is_file():
+                raise RuntimeError(f"missing music: {music.track_path(name)}")
         game = Game(fullscreen=False, title=True)
         try:
             _frames(game, frames)  # title screen
+            if pygame.mixer.get_init() and game.music.track is None:
+                raise RuntimeError("the title music didn't start")
             game.start_tutorial()
             _frames(game, frames)  # the tutorial and its guide
             game.new_run(SMOKE_SEED)

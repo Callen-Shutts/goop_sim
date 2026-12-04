@@ -28,6 +28,7 @@ off-spec and spills), spend it in the store (three offers: something for the nex
 - Hover anything for details (column splits, ratings, reactions, contents); hover a pipe to see its flow and composition
 - PARTS BIN (side panel): buy a splitter, mixer, pump or small tank any time; SELL toggles sell mode (click an inventory card to sell it for 50%)
 - Starts fullscreen at your display's resolution: F11 toggles a resizable window, Ctrl+Plus / Ctrl+Minus / Ctrl+0 change the UI scale, Ctrl+Q quits
+- M turns the music off and on; the pause menu and title screen have its volume
 - Space or RUN/PAUSE runs the plant live; F cycles speed 1x/4x/16x; RESTART restocks the feed
 - PRODUCT only counts streams at spec purity; reactors and columns lose performance above their rated GPM
 - Recycle loops work with or without a tank in them; liquid with nowhere to go (open outlet, full tank, stopped pump, a loop with no way out) is spilled

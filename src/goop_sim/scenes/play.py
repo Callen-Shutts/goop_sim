@@ -76,6 +76,8 @@ class PlayScene(Scene):
     as soon as enough on-spec product has arrived; running dry offers a restart.
     """
 
+    mood = "plant"
+
     def __init__(self, game, run: RunState):
         super().__init__(game)
         self.run = run

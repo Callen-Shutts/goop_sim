@@ -1,4 +1,8 @@
+import os
+
 import pytest
+
+os.environ["SDL_AUDIODRIVER"] = "dummy"  # no music out of the speakers while testing
 
 
 @pytest.fixture(autouse=True)

@@ -57,6 +57,8 @@ class StoreScene(Scene):
     one to keep it through a reroll; an optional bonus contract (the last one again, harder) to
     play before the next; sell spare units back. The new reaction's reactor is free."""
 
+    mood = "store"
+
     def __init__(self, game, run: RunState):
         super().__init__(game)
         self.run = run

@@ -8,7 +8,7 @@ from goop_sim import version
 from goop_sim.run import saves
 from goop_sim.scenes.base import Scene
 from goop_sim.scenes.slots import ROW_W, SlotList
-from goop_sim.ui import theme, widgets
+from goop_sim.ui import theme, volume, widgets
 
 BUTTON_W, BUTTON_H, BUTTON_GAP = 440, 50, 12
 MAIN = (("CONTINUE", "continue"), ("NEW GAME", "new"), ("TUTORIAL", "tutorial"), ("LOAD", "load"), ("QUIT", "quit"))
@@ -16,6 +16,8 @@ MAX_SEED = 2**31 - 1
 
 
 class TitleScene(Scene):
+    mood = "title"
+
     def __init__(self, game):
         super().__init__(game)
         self.font = pygame.font.SysFont("consolas", 13)
@@ -53,6 +55,9 @@ class TitleScene(Scene):
     def back_rect(self) -> pygame.Rect:
         w, h = self.size
         return pygame.Rect(w // 2 - 90, min(h - 70, self.menu_top() + 340), 180, 44)
+
+    def volume_pos(self) -> tuple[int, int]:
+        return 12, self.size[1] - volume.HEIGHT - 10
 
     def seed_rect(self) -> pygame.Rect:
         w, _h = self.size
@@ -126,6 +131,8 @@ class TitleScene(Scene):
                 self.act("continue" if self.latest else "new")
 
     def on_click(self, pos) -> None:
+        if volume.click(self.game, self.volume_pos(), pos):
+            return
         if self.page == "main":
             for i, (_label, action) in enumerate(MAIN):
                 if self.button_rect(i).collidepoint(pos):
@@ -167,6 +174,7 @@ class TitleScene(Scene):
             self.draw_load(surface)
         hint = "F11 FULLSCREEN  ·  CTRL +/- UI SCALE  ·  CTRL+Q QUIT"
         widgets.draw_text(surface, self.font, (w // 2, h - 20), hint, theme.MUTED)
+        volume.draw(surface, self.font, self.game, self.volume_pos(), self.mouse)
         widgets.draw_text(surface, self.font, (w - 12, h - 20), version.label(), theme.MUTED, "midright")
 
     def draw_banner(self, surface) -> None:

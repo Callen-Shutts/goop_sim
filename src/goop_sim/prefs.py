@@ -1,5 +1,5 @@
 """Player preferences kept between launches (settings.json in the game's data folder): the UI
-scale, whether the game starts fullscreen, and whether the tutorial has been started (the first
+scale, whether the game starts fullscreen, the music volume (0-10), and whether the tutorial has been started (the first
 launch opens it). No pygame here."""
 
 import json
@@ -8,7 +8,7 @@ import os
 from goop_sim import settings
 from goop_sim.run.saves import data_dir
 
-DEFAULTS = {"ui_scale": settings.UI_SCALE, "fullscreen": settings.FULLSCREEN, "tutorial_seen": False}
+DEFAULTS = {"ui_scale": settings.UI_SCALE, "fullscreen": settings.FULLSCREEN, "tutorial_seen": False, "music_volume": 6}
 
 
 def path():
@@ -30,6 +30,9 @@ def load() -> dict:
         for key in ("fullscreen", "tutorial_seen"):
             if isinstance(saved.get(key), bool):
                 prefs[key] = saved[key]
+        volume = saved.get("music_volume")
+        if isinstance(volume, int) and not isinstance(volume, bool):
+            prefs["music_volume"] = min(10, max(0, volume))
     return prefs
 
 
