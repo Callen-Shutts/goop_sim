@@ -132,7 +132,7 @@ def pipe_fill(pipe) -> list[tuple[float, float, tuple]]:
     return out
 
 
-def _slice(points, lengths, total, f0, f1):
+def part_of(points, lengths, total, f0, f1):
     """Points of the polyline between fractions f0 and f1 of its length."""
     d0, d1 = f0 * total, f1 * total
     out, run = [], 0.0
@@ -164,7 +164,7 @@ def draw_pipe(surface, points, fill, flow_gpm: float, t: float, highlight=False)
     if total <= 0 or not fill:
         return
     for f0, f1, color in fill:
-        part = _slice(points, lengths, total, f0, f1)
+        part = part_of(points, lengths, total, f0, f1)
         if len(part) >= 2:
             pygame.draw.lines(surface, color, False, part, 6)
             for p in part[1:-1]:
