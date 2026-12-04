@@ -115,7 +115,8 @@ def test_built_plant_matches_the_plan_and_meets_the_contract():
     # the built plant's steady state agrees with the design
     plan, built, _need = solver.prepare(hand, chem, c)
     flows, _loads = solver._steady(built)
-    assert flows[0].fraction(chem.target(1)) == pytest.approx(plan.purities[0], abs=0.03)
+    # (plan.purities are the worst with the mixing ratio a splitter step off, so it can do better)
+    assert plan.purities[0] - 0.02 <= flows[0].fraction(chem.target(1)) <= plan.purities[0] + 0.08
 
 
 def test_fine_split_reaches_small_fractions_with_5_percent_splitters():

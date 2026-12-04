@@ -199,6 +199,7 @@ class RunState:
         def cancelled():
             return cancel is not None and cancel.is_set()
 
+        scale = {s: 1.0 for s in rolled}
         for _round in range(FEED_ROUNDS):
             need = solver.measure_feed(owned, self.chem, contract, caps, cancel=cancel)
             for _ in range(4):
@@ -214,7 +215,9 @@ class RunState:
             if need is None or cancelled():
                 return
             # Each raw feed on its own: a plant draws them in its own ratio, not the rolled one.
-            scale = {s: max(1.0, min(FEED_TOPUP_MAX, FEED_HEADROOM * need.get(s, 0.0) / st.total())) for s, st in rolled.items()}
+            # Never less than an earlier round gave: two near-equal designs with different ratios
+            # could otherwise swap places every round, each short of the feed sized for the other.
+            scale = {s: max(scale[s], min(FEED_TOPUP_MAX, FEED_HEADROOM * need.get(s, 0.0) / st.total())) for s, st in rolled.items()}
             contract.feeds = {s: Stream({k: round(v * scale[s]) for k, v in st.items()}) for s, st in rolled.items()}
             # Confirm with the feed as it will be (rounded) and the purities as they will be: a
             # lowered purity or a hair's change in composition can mean a different design.

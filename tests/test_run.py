@@ -59,9 +59,25 @@ def test_letters_are_fixed_and_stoichiometry_varies():
     coefficients = {c for chem in chems for r in chem.chain for c in r.reactants.values()}
     assert coefficients == {1, 2, 3}
     assert any(len(c.raws_at(1)) == 2 for c in chems) and any(len(c.raws_at(1)) == 1 for c in chems)
-    late = [c for c in chems if "X" in c.raws]
-    assert 0.3 < len(late) / len(chems) < 0.7
-    assert all(1 < c.raws["X"] <= len(c.chain) for c in late)
+    assert all(1 < c.raws["X"] <= len(c.chain) for c in chems)  # every run brings in a new raw material
+    assert len({c.raws["X"] for c in chems}) == 3
+
+
+def test_reactions_join_streams_and_release_byproducts():
+    """No more 2C -> 2D -> 2E: later reactions always join two streams, branches come back
+    together, and something is released that has to be dealt with."""
+    for seed in SEEDS:
+        chem = generate_chemistry(random.Random(seed))
+        later = chem.chain[1:]
+        assert all(len(r.reactants) == 2 for r in later), [r.label for r in later]
+        assert any(set(r.reactants) <= set(chem.products) for r in later)  # two made products join
+        assert any(r.byproducts for r in later)
+        for i, r in enumerate(chem.chain):
+            assert sum(r.products.values()) == sum(r.reactants.values())
+            assert not set(r.products) & set(r.reactants)
+            for s in r.byproducts:
+                assert s == chem.waste or s in chem.raws_at(i + 1) or s in chem.products[:i]  # already in the plant
+                assert r.products[s] <= sum(r.products.values()) / 3
 
 
 def test_feed_per_gal_follows_stoichiometry():
@@ -100,7 +116,7 @@ def test_starting_hand_is_lean_and_can_meet_contract_1():
         assert len(run.inventory) in (base, base + 1)  # one more when the dealt column wasn't enough (a free fix)
         extra += len(run.inventory) == base + 1
         assert solver.first_unmet(run.owned, run.chem, run.contract) is None
-    assert extra <= len(SEEDS) // 10  # the dealt hand nearly always does it alone
+    assert extra <= len(SEEDS) // 6  # the dealt hand usually does it alone (columns are modest)
 
 
 def test_dealt_pumps_have_a_tunable_range():
@@ -134,7 +150,8 @@ def test_grant_and_store_only_use_known_reactions():
     rng = random.Random(2)
     chem = generate_chemistry(rng)
     namer = Namer()
-    (reactor,) = level_grant(rng, chem, namer, 2)  # the new reaction's reactor, nothing else
+    reactor, *pumps = level_grant(rng, chem, namer, 2)  # the new reaction's reactor, and a pump for a new inlet
+    assert len(pumps) == (chem.raws["X"] == 2)
     assert reactor.reaction is chem.chain[1]
     assert level_grant(rng, chem, namer, 1) == []
     assert level_grant(rng, chem, namer, len(chem.chain) + 1) == []

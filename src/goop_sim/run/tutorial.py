@@ -53,7 +53,7 @@ def tutorial_run() -> RunState:
     run.inventory = [
         Pump(namer("P"), min_gpm=50, max_gpm=200, trait="pump.standard"),
         Reactor(namer("R"), reaction=chem.chain[0], conversion=0.85, rated_gpm=250, volume_gal=200, trait="reactor.standard"),
-        Separator(namer("C"), props=chem.props, stages=14, rated_gpm=250, cut=0, trait="column.standard"),
+        Separator(namer("C"), props=chem.props, stages=7, rated_gpm=250, cut=0, trait="column.standard"),
     ]
     contract = tutorial_contract()
     contract.rolled_feeds = {s: Stream(st) for s, st in contract.feeds.items()}

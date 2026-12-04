@@ -108,29 +108,25 @@ def _equipment(rng, chem, namer, level, arch, rarity, species=None):
     return make(arch, rng, namer, chem, rarity, reaction)
 
 
-FIX_KINDS = {"column.sharp": 3, "column.polisher": 2, "column.capacity": 1, "decanter.standard": 2, "reactor.catalyst": 2}
-FIX_TRIES = 6  # candidates per rarity
+FIX_KINDS = {"column.sharp": 4, "column.capacity": 1, "decanter.standard": 2, "reactor.catalyst": 2}
+FIX_TRIES = 4  # candidates per rarity
 
 
-KITS = (("column.polisher", "column.polisher", "decanter.standard"), ("column.polisher", "column.polisher", "column.polisher"))
-SINGLE_KITS = (("column.polisher",), ("decanter.standard",), ("column.sharp",))
+# Never a superfractionator: a near-perfect column is a lucky find, not something the store owes you.
+KITS = (("column.sharp", "decanter.standard"), ("column.sharp", "column.sharp"))
+SINGLE_KITS = (("decanter.standard",), ("column.sharp",))
 
 
 def kit_size(level: int) -> tuple[int, str]:
     """How many backstops (and how rare) the store may lean on for the visit before `level`: one
-    uncommon before contract 2, two before contract 3, three rare after. Early contracts with a
-    hard split then ask for less purity instead of a stack of expensive must-buys."""
-    if level <= 2:
-        return 1, "uncommon"
-    if level == 3:
-        return 2, "uncommon"
-    return 3, "rare"
+    uncommon before contracts 2 and 3, two after. A contract with a hard split then asks for less
+    purity instead of a stack of must-buys (the plant shouldn't just grow a column per product)."""
+    return (1, "uncommon") if level <= 3 else (2, "uncommon")
 
 
 def backstop_kit(rng, chem, contract=None, owned=(), level: int = 99) -> list[Equipment]:
-    """The best the store can always fall back on (see kit_size): from two superfractionators
-    and a decanter, or three superfractionators (one of a superfractionator, decanter or packed
-    column early on), whichever lets `owned` reach the contract's purities best (the decanter
+    """The best the store can always fall back on (see kit_size): two packed columns, or one and
+    a decanter (just one of either early on), whichever lets `owned` reach the contract's purities best (the decanter
     only helps when phases differ). Contract purities are capped to what the plant reaches with
     these (see solver.cap_purities), and the NEEDED offers always converge on that."""
     size, rarity = kit_size(level)
@@ -221,6 +217,7 @@ def contract_item(rng, chem, namer, level, contract=None) -> Equipment:
         weights = {"reactor.catalyst": 1, "reactor.throughput": 1, "reactor.selective": 1}
     else:
         weights = {"pump.metering": 1, "pump.booster": 1, "pump.variable": 1}
+    weights = {k: w for k, w in weights.items() if tier(ARCHETYPES[k].min_rarity) <= tier(rarity)}
     key = rng.choices(list(weights), weights=list(weights.values()))[0]
     return _equipment(rng, chem, namer, level, ARCHETYPES[key], rarity, species)
 
@@ -231,8 +228,9 @@ _WILD_KINDS = {"pump": 3, "tank": 2, "reactor": 2, "column": 2, "decanter": 1, "
 def wildcard_item(rng, chem, namer, level) -> Equipment:
     """Any unit, at the visit's usual rarity odds."""
     kind = rng.choices(list(_WILD_KINDS), weights=list(_WILD_KINDS.values()))[0]
-    arch = rng.choice(sold(kind))
-    return _equipment(rng, chem, namer, level, arch, roll_rarity(rng, level))
+    rarity = roll_rarity(rng, level)
+    arch = rng.choice(sold(kind, rarity) or sold(kind))
+    return _equipment(rng, chem, namer, level, arch, rarity)
 
 
 def upgrade_item(rng, chem, namer, level, owned, avoid=()):
@@ -347,7 +345,7 @@ def stats(eq: Equipment) -> list[Stat]:
         ]
     if isinstance(eq, Separator) and eq.distills:
         return [
-            Stat("STAGES", eq.stages, f"{eq.stages:.0f}", 60),
+            Stat("STAGES", eq.stages, f"{eq.stages:.0f}", 32),
             Stat("RATED FLOW", eq.rated_gpm, f"{eq.rated_gpm:.0f} GPM", 580),
         ]
     if isinstance(eq, Separator):

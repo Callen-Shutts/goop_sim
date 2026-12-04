@@ -86,7 +86,8 @@ def test_archetypes_are_lopsided():
     sharp, bulk = build("column.sharp", "uncommon"), build("column.capacity", "uncommon")
     assert sharp.stages > bulk.stages and sharp.rated_gpm < bulk.rated_gpm
     superfrac = build("column.polisher", "rare")
-    assert superfrac.stages >= 50 and superfrac.rated_gpm < 100
+    assert superfrac.stages >= 1.6 * build("column.sharp", "rare").stages and superfrac.rated_gpm < 100
+    assert superfrac.rarity == build("column.polisher", "common").rarity == "rare"  # near-perfect splits are a lucky find
     assert all(eq.distills for eq in (sharp, bulk, superfrac))
     decanter = build("decanter.standard", "rare")
     assert not decanter.distills and decanter.steam_factor == 0 and decanter.n_in == 2

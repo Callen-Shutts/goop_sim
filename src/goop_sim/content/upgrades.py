@@ -28,7 +28,7 @@ TYPES = [
     UpgradeType(
         "upgrade.suppressor", "Side-reaction suppressor", "Stop one reactor making waste.", ("reactor",), (0.0, 0.0, 0.05), (0, 300, 420), "uncommon"
     ),
-    UpgradeType("upgrade.retray", "Re-tray", "Add stages to one column.", ("column",), (5, 9, 15), (200, 300, 430)),
+    UpgradeType("upgrade.retray", "Re-tray", "Add stages to one column.", ("column",), (3, 5, 8), (200, 300, 430)),
     UpgradeType("upgrade.impeller", "Bigger impeller", "Raise one pump's top speed.", ("pump",), (1.25, 1.4, 1.6), (150, 220, 320)),
     UpgradeType(
         "upgrade.debottleneck", "Debottleneck", "Raise one reactor's, column's or decanter's rated flow.", ("reactor", "column", "decanter"), (1.3, 1.5, 1.8), (200, 300, 430)

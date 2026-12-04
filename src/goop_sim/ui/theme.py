@@ -60,6 +60,7 @@ PALETTE = [
     (225, 70, 255),  # magenta
     (40, 225, 225),  # cyan
     (245, 225, 60),  # yellow
+    (240, 240, 245),  # white (runs have up to seven species besides the waste)
 ]
 WASTE_COLOR = (140, 110, 80)  # brown
 SPECIES: dict[str, tuple[int, int, int]] = {}  # current run's species -> color, in display order

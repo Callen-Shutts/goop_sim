@@ -7,7 +7,7 @@ import pytest
 
 from goop_sim.content import solver
 from goop_sim.content.equipment import Namer, level_grant, starting_hand
-from goop_sim.run.contract import BUY_CHANCE, CONTAM_MIN, Bought, Order, make_contract, settle
+from goop_sim.run.contract import BLEND_SHARE, BUY_CHANCE, CONTAM_MIN, Bought, Order, make_contract, settle
 from goop_sim.run.state import RunState
 from goop_sim.sim.chemistry import LATE_RAW, generate_chemistry
 from goop_sim.sim.equipment import Feed, Pump
@@ -44,7 +44,7 @@ def test_running_one_raw_dry_is_out_of_feed():
 
 def test_feeds_get_dirtier_but_contract_1_is_clean():
     dirty = {level: 0 for level in range(1, 8)}
-    shares = []
+    shares, blends = [], 0
     for seed in range(60):
         rng = random.Random(seed)
         chem = generate_chemistry(rng)
@@ -59,11 +59,16 @@ def test_feeds_get_dirtier_but_contract_1_is_clean():
                 (k,) = others  # one contaminant per feed
                 assert k not in ordered  # never something you could sell straight on
                 assert k == chem.waste or k in chem.raws or k in chem.products[: level - 1]
+                if stock.fraction(k) >= BLEND_SHARE[0] - 1e-9:  # a blend: something useful, never the level's own reactant
+                    blends += 1
+                    assert k != chem.waste
+                    assert k in chem.raws or k not in chem.chain[min(level, len(chem.chain)) - 1].reactants
                 shares.append(stock.fraction(k))
     assert dirty[1] == 0
     assert 0 < dirty[2] < dirty[4]
     assert dirty[7] >= 60  # past the chain every feed is dirty
-    assert min(shares) >= CONTAM_MIN - 1e-9 and max(shares) <= 0.15 + 1e-9
+    assert min(shares) >= CONTAM_MIN - 1e-9 and max(shares) <= BLEND_SHARE[1] + 1e-9
+    assert blends > 60
 
 
 def test_a_late_raw_material_brings_a_new_inlet_and_a_pump():

@@ -79,6 +79,11 @@ were deep-chain contracts already shrunk to 20-gal orders that still needed abou
 After feed sizing moved to the background and started extrapolating once delivery settles: 300/300
 runs (seeds 0-299) beat all 8 contracts.
 
+After weaker columns, connected reactions, by-products and blended feeds (2026-12-03): 300/300 runs
+(seeds 300-599) beat all 8 contracts, with 0.5-1.1 NEEDED buys per store. The first report (seeds
+0-299) had one miss, seed 200's contract 3: two near-equal designs drew A and B in different ratios,
+and every sizing round preferred the other one. `ensure_feed` now never gives back feed between rounds.
+
 ## What the first run found
 
 Before any of the fixes above, **100 of 100 runs got stuck by contract 4** with the old

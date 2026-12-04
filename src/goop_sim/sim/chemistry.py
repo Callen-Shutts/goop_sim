@@ -11,16 +11,25 @@ LETTERS = "ABCDEFGH"  # raw species first, then each new product in the order it
 WASTE = "W"
 LATE_RAW = "X"  # a raw material a later reaction brings in, with its own inlet
 CHAIN_LENGTH = 4
-TWO_FEED_CHANCE = 0.4
-LATE_RAW_CHANCE = 0.5  # a run has one reaction (contract 2-4) that needs a new raw material
+TWO_FEED_CHANCE = 0.75
+LATE_RAW_STEPS = [1, 1, 2, 2, 3]  # every run has one later reaction (contract 2-4) that needs a new raw material
 COEFFICIENTS = [1, 1, 2, 2, 3]
-SECOND_REACTANT_CHANCE = 0.65
+BYPRODUCT_CHANCE = 0.45  # a later reaction also makes a by-product; every run has at least one
 
 
 @dataclass(eq=False)
 class Reaction:
     reactants: dict[str, float]
     products: dict[str, float]
+
+    @property
+    def product(self) -> str:
+        """What the reaction is run for (any other product is a by-product)."""
+        return next(iter(self.products))
+
+    @property
+    def byproducts(self) -> list[str]:
+        return list(self.products)[1:]
 
     @property
     def label(self) -> str:
@@ -40,11 +49,16 @@ class Reaction:
             stream[s] = stream.get(s, 0.0) + extent * c
 
 
-def conserving(reactants: dict[str, float], product: str) -> Reaction:
+def conserving(reactants: dict[str, float], product: str, byproduct: str | None = None) -> Reaction:
     """A reaction that keeps volume: streams are gallons per species (all liquids the same
     density), so the product coefficient is the sum of the reactants' (2A + 3C -> 5D). Without
-    this a plant destroyed most of its feed and never closed its mass balance."""
-    return Reaction(dict(reactants), {product: sum(reactants.values())})
+    this a plant destroyed most of its feed and never closed its mass balance. A `byproduct`
+    takes one part of it (2A + B -> 2C + D), at most a third."""
+    total = sum(reactants.values())
+    if byproduct is None:
+        return Reaction(dict(reactants), {product: total})
+    scale = math.ceil(3 / total)  # A + B -> C + D would lose half of it: 2A + 2B -> 3C + D
+    return Reaction({s: scale * c for s, c in reactants.items()}, {product: scale * total - 1, byproduct: 1})
 
 
 def parse(spec: str) -> Reaction:
@@ -138,12 +152,13 @@ class Chemistry:
         """Raw species, then each chain product in order. Excludes waste."""
         out = list(self.raws)
         for reaction in self.chain:
-            out += [s for s in reaction.products if s not in out]
+            if reaction.product not in out:
+                out.append(reaction.product)
         return out
 
     @property
     def products(self) -> list[str]:
-        return [next(iter(r.products)) for r in self.chain]
+        return [r.product for r in self.chain]
 
     def raws_at(self, level: int) -> list[str]:
         """Raw materials a contract at `level` is supplied with (every one introduced so far)."""
@@ -167,7 +182,7 @@ class Chemistry:
         if species in self.raws or species in leaves:
             return {species: 1.0}
         for reaction in self.chain:
-            if species in reaction.products:
+            if species == reaction.product:
                 made = reaction.products[species]
                 out: dict[str, float] = {}
                 for s, c in reaction.reactants.items():
@@ -185,46 +200,46 @@ class Chemistry:
 def generate_chemistry(rng: random.Random) -> Chemistry:
     """A run's chemistry. The chain is fixed for the whole run and unlocks one reaction per level.
 
-    Reaction 1 makes the first product from the raw materials (from both when there are two, so
-    nothing supplied is inert). Every later reaction uses at least one product the plant already
-    makes (any earlier one, newer ones likelier), maybe with one more species it has, so each
-    level builds on the plant from before. With LATE_RAW_CHANCE one later reaction needs a new
-    raw material, X, supplied through its own inlet from that contract on. Stoichiometric
-    coefficients are random (1-3).
+    Reaction 1 makes the first product from the raw materials: from both when there are two (so
+    nothing supplied is inert), or by cracking the only one into product and waste. Every later
+    reaction joins two streams, never just turns one product into the next:
+      * one of them brings in a new raw material, X, through its own inlet from that contract on;
+      * the others join two products the plant makes whenever there are two, so branches of the
+        plant come back together (contract 2, with one product, adds a raw material instead).
+    At least one later reaction also gives off a by-product: a species the plant already handles
+    (a raw material or earlier product worth recycling) or waste. Coefficients are random (1-3).
     """
     initial = ["A", "B"] if rng.random() < TWO_FEED_CHANCE else ["A"]
     raws = {s: 1 for s in initial}
     products = list(LETTERS[len(initial) : len(initial) + CHAIN_LENGTH])
-    late = rng.randint(1, CHAIN_LENGTH - 1) if rng.random() < LATE_RAW_CHANCE else None
+    late = rng.choice(LATE_RAW_STEPS)
+    releases = [i for i in range(1, CHAIN_LENGTH) if rng.random() < BYPRODUCT_CHANCE] or [rng.randrange(1, CHAIN_LENGTH)]
 
-    known = list(initial)
     made: list[str] = []
     chain: list[Reaction] = []
     for i, product in enumerate(products):
         for _try in range(20):
             if not made:
-                if len(initial) == 2:
-                    # Both raws must react: a raw material nothing uses would ride inert into the
-                    # first product, and no starting column or store guarantee accounts for it.
-                    reactants = {"A": rng.choice(COEFFICIENTS), "B": rng.choice(COEFFICIENTS)}
-                else:
-                    reactants = {"A": rng.choice([1, 2, 2, 3])}
+                reactants = {s: rng.choice(COEFFICIENTS) for s in initial}
             else:
                 anchor = rng.choices(made, weights=range(1, len(made) + 1))[0]
-                reactants = {anchor: rng.choice(COEFFICIENTS)}
                 if i == late:
-                    reactants[LATE_RAW] = rng.choice(COEFFICIENTS)
-                elif rng.random() < SECOND_REACTANT_CHANCE:
-                    reactants[rng.choice([s for s in known if s != anchor])] = rng.choice(COEFFICIENTS)
+                    partner = LATE_RAW
+                else:
+                    partner = rng.choice([s for s in made if s != anchor] or initial)
+                reactants = {anchor: rng.choice(COEFFICIENTS), partner: rng.choice(COEFFICIENTS)}
             if all(set(reactants) != set(r.reactants) for r in chain):
                 break  # each reaction uses a different set of species
-        g = math.gcd(*reactants.values()) if len(reactants) > 1 else 1  # 2A + 2B -> 2C as A + B -> 2C; 2C -> 2D stays
+        g = math.gcd(*reactants.values())
         reactants = {sp: c // g for sp, c in sorted(reactants.items())}
-        chain.append(conserving(reactants, product))
+        byproduct = None
+        if len(reactants) == 1:
+            byproduct = WASTE
+        elif i in releases:
+            byproduct = rng.choice([s for s in [*raws, *made] if s not in reactants] + [WASTE])
+        chain.append(conserving(reactants, product, byproduct))
         if i == late:
             raws[LATE_RAW] = i + 1  # contract i + 1 makes this reaction's product
-            known.append(LATE_RAW)
-        known.append(product)
         made.append(product)
     chem = Chemistry(chain, raws, WASTE)
     chem.props = generate_properties(rng, chem)

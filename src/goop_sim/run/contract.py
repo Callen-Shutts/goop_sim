@@ -206,8 +206,10 @@ def make_contract(level: int, chem: Chemistry, rng: random.Random, min_orders: i
     total_need = sum(need.values()) or 1.0
     feeds = {s: Stream({s: max(MIN_RAW_GAL, round(feed_gal * n / total_need, -2))}) for s, n in need.items()}
     ordered = {o.species for o in orders}
+    blend = rng.choice(list(feeds)) if rng.random() < BLEND_CHANCE.get(level, 0.5) else None
     for s, stream in feeds.items():
-        contaminate(stream, s, level, extra, chem, ordered, rng)
+        if s != blend or not blend_feed(stream, s, level, chem, ordered, rng):
+            contaminate(stream, s, level, extra, chem, ordered, rng)
 
     base = round((BASE_PAY + PAY_PER_LEVEL * (level - 1)) * (1 + PAY_PER_EXTRA_ORDER * (len(orders) - 1)), -1)
     bought = offer_intermediate(level, chem, orders, base, rng)
@@ -215,25 +217,43 @@ def make_contract(level: int, chem: Chemistry, rng: random.Random, min_orders: i
 
 
 MIN_RAW_GAL = 1500  # every raw inlet gets at least this much
-CONTAM_CHANCE = {1: 0.0, 2: 0.35, 3: 0.5}  # chance a raw feed arrives contaminated; 0.65 from contract 4
-CONTAM_MAX = {2: 0.08, 3: 0.11}  # most of the feed the contaminant can be; 0.15 from contract 4
-CONTAM_MIN = 0.03
+CONTAM_CHANCE = {1: 0.0, 2: 0.5, 3: 0.65}  # chance a raw feed arrives contaminated; 0.8 from contract 4
+CONTAM_MAX = {2: 0.10, 3: 0.14}  # most of the feed the contaminant can be; 0.18 from contract 4
+CONTAM_MIN = 0.04
+BLEND_CHANCE = {1: 0.0, 2: 0.35}  # chance one raw feed is a blend instead; 0.5 from contract 3
+BLEND_SHARE = (0.2, 0.35)  # how much of a blend is the other species
 
 
 def contaminate(stream: Stream, raw: str, level: int, extra: int, chem: Chemistry, ordered: set, rng: random.Random) -> None:
     """Maybe swap part of a raw feed for a contaminant: waste, another raw material, or a product
     the plant already makes (never one this contract orders). Never on contract 1; likelier and
     dirtier as contracts go on, and always past the end of the chain."""
-    chance = 1.0 if extra > 0 else CONTAM_CHANCE.get(level, 0.65)
+    chance = 1.0 if extra > 0 else CONTAM_CHANCE.get(level, 0.8)
     if rng.random() >= chance:
         return
     step = min(level, len(chem.chain))
     options = [chem.waste] + [s for s in chem.raws_at(level) if s != raw] + [p for p in chem.products[: step - 1] if p not in ordered]
     dirt = rng.choice(options)
-    share = rng.uniform(max(CONTAM_MIN, 0.05 if extra else 0.0), CONTAM_MAX.get(level, 0.15))
+    share = rng.uniform(max(CONTAM_MIN, 0.05 if extra else 0.0), CONTAM_MAX.get(level, 0.18))
     total = stream.total()
     stream[raw] = total * (1 - share)
     stream[dirt] = stream.get(dirt, 0.0) + total * share
+
+
+def blend_feed(stream: Stream, raw: str, level: int, chem: Chemistry, ordered: set, rng: random.Random) -> bool:
+    """Ship a raw feed as a blend: a good share of it is another species the plant can use,
+    worth splitting off at the front. Another raw material, or an earlier product; never one
+    this contract orders or that its own new reaction runs on (you could skip making it).
+    False if there is nothing to blend in."""
+    step = min(level, len(chem.chain))
+    direct = set(chem.chain[step - 1].reactants)
+    options = [s for s in chem.raws_at(level) if s != raw] + [p for p in chem.products[: step - 1] if p not in ordered and p not in direct]
+    if not options:
+        return False
+    other, share, total = rng.choice(options), rng.uniform(*BLEND_SHARE), stream.total()
+    stream[raw] = total * (1 - share)
+    stream[other] = total * share
+    return True
 
 
 BUY_CHANCE = 0.75  # chance a contract offers an upstream product for sale (when it has one: from contract 3)

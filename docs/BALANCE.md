@@ -189,6 +189,24 @@ snowball". Levers if playtesting agrees: `BONUS_PAY` (0.8), `BONUS_FORFEIT` (0.5
 bonus (`BONUS_PURITY`, `BONUS_HEADROOM`), or bonuses only every other store. The win rates are
 guesses; real ones should come from playtests.
 
+## After weaker columns and connected chemistry (2026-12-03)
+
+Column stages halved, superfractionators rare-only and never NEEDED, fewer must-buys per
+store, reactions that join streams and release by-products, dirtier feeds. Same economy
+constants, 200 runs per player type:
+
+| | fail before #6 | fail before #9 | avg contracts done |
+|---|---|---|---|
+| **weighted mix** | **18.1%** | | |
+| smart | 2.0% | 2.0% | 7.89 |
+| impulsive | 54.0% | 62.0% | 5.07 |
+| frugal | 3.5% | 4.0% | 7.84 |
+
+Inside the 10-30% target, but only because of careless shoppers: smaller must-buy stacks made
+careful play *safer* with money (smart 6.3% -> 2.0% before #9, frugal 14.0% -> 4.0%). Median cash
+after shopping is $6.2k before contract 8. The simulator doesn't model how much harder the plant
+is to design. If playtests say money is too loose, lower `BASE_PAY` or `BONUS_PAY` first.
+
 ## How we got here
 
 1. Baseline with the new rules exposed a bug: the NEEDED guarantee only fixed the strictest

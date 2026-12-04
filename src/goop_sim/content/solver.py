@@ -29,7 +29,9 @@ whole runs through this (see tests/test_beatability.py and tools/beatability.py)
 import dataclasses
 import math
 from dataclasses import dataclass, field
+from functools import cached_property
 from itertools import combinations
+from operator import mul
 
 from goop_sim.sim.equipment import REFLUX_DEFAULT, REFLUX_MAX, Feed, Mixer, Outlet, Pump, Reactor, Separator, Splitter
 from goop_sim.sim.network import Network, Port
@@ -65,10 +67,12 @@ class Train:
     columns: tuple
     keep_top: tuple  # per column: True if the product leaves by the top
     configs: tuple  # per column: (cut, reflux) for a distillation column, None for a fixed one
-    comp: Stream  # composition of the purified product stream, per gallon
+    reacted: Stream  # what leaves the reactor, per gallon in
+    factors: dict  # per species: the share of it the columns keep
+    cost_in: Stream  # gallons of each raw feed per gallon into the reactor (upstream included)
+    nominal: float  # purity at exactly `share`
     robust_purity: float  # worst purity with the mixing ratio SHARE_SLOP off either way
     gain: float  # gallons of purified stream per gallon into the reactor
-    cost: Stream  # gallons of each raw feed per gallon of purified stream (upstream included)
     used: frozenset  # columns used by this train and everything upstream of it
     upstream: dict  # reaction -> Train for every train this one depends on
 
@@ -80,11 +84,21 @@ class Train:
     def purity(self) -> float:
         return self.robust_purity
 
-    @property
+    # The search makes thousands of designs and keeps a few, so streams are worked out on demand.
+    @cached_property
+    def comp(self) -> Stream:
+        """Composition of the purified product stream, per gallon."""
+        return Stream({k: v * self.factors.get(k, 1.0) / self.gain for k, v in self.reacted.items()})
+
+    @cached_property
+    def cost(self) -> Stream:
+        """Gallons of each raw feed per gallon of purified stream (upstream included)."""
+        return self.cost_in.scaled(1 / self.gain)
+
+    @cached_property
     def unit_cost(self) -> float:
         """Gallons of raw feed (all inlets) per gallon of the product itself (junk doesn't count)."""
-        p = self.comp.fraction(self.product)
-        return self.cost.total() / p if p > 1e-9 else math.inf
+        return self.cost_in.total() / self.gain / self.nominal if self.nominal > 1e-9 else math.inf
 
 
 @dataclass(eq=False)
@@ -127,7 +141,7 @@ class Plan:
 
 def reaction_making(chem, species):
     """The chain reaction that makes `species` (None for raw materials)."""
-    return next((r for r in chem.chain if species in r.products), None)
+    return next((r for r in chem.chain if species == r.product), None)
 
 
 def needed_reactions(chem, species_list) -> list:
@@ -225,13 +239,6 @@ def _trains_for(reaction, reactors, srcs, src_comp, src_cost, src_used, columns,
         memo[key] = _steady_out(reactor, inlet), cost_in  # the stirred tank's steady outflow, not react()
         return memo[key]
 
-    def purity_after(stream: Stream, factors: dict) -> tuple[float, float]:
-        """(purity, gallons left) of `stream` after columns with per-species keep `factors`."""
-        total = sum(v * factors.get(k, 1.0) for k, v in stream.items())
-        if total <= 1e-12:
-            return 0.0, 0.0
-        return stream.get(product, 0.0) * factors.get(product, 1.0) / total, total
-
     for reactor in reactors:
         outs = {share: outflow(reactor, share) for share in shares}
         # Columns worth trying: they keep the product and reject something present at some
@@ -269,29 +276,39 @@ def _trains_for(reaction, reactors, srcs, src_comp, src_cost, src_used, columns,
             scored += entries[:MAX_PER_COLUMN]
         scored.sort(key=lambda e: (-e[0], -e[1]))
         scored = [(g, col, up, cfg, top) for g, _st, col, up, cfg, top in scored[:MAX_RELEVANT]]
-        species = set(chem.all_species)
-        combos = []  # (columns, keep_top, configs, per-species keep factors)
+        species = sorted(set(chem.all_species).union(*(mixed for mixed, _c in outs.values())))
+        main = species.index(product)
+        combos = []  # (columns, keep_top, configs, per-species keep factors, columns in use, the factors as a list)
         for n in range(0, min(MAX_TRAIN, len(scored)) + 1):
             for combo in combinations(scored, n):
                 if len({id(c[1]) for c in combo}) < n:
                     continue  # one column can only be in one place
                 factors = {k: math.prod(_kept(top, up, k) for _g, _col, up, _cfg, top in combo) for k in species}
-                combos.append((tuple(c[1] for c in combo), tuple(c[2] for c in combo), tuple(c[3] for c in combo), factors))
+                combos.append((tuple(c[1] for c in combo), tuple(c[2] for c in combo), tuple(c[3] for c in combo), factors, taken.union(c[1] for c in combo), list(factors.values())))
+        after: dict = {}
+
+        def purities(share) -> list[tuple[float, float]]:
+            """(purity, gallons left) after each combo, at this mixing ratio."""
+            if share not in after:
+                mixed = outflow(reactor, share)[0]
+                amounts = [mixed.get(k, 0.0) for k in species]
+                rows = after[share] = []
+                for *_rest, keep in combos:
+                    total = sum(map(mul, amounts, keep))
+                    rows.append((amounts[main] * keep[main] / total, total) if total > 1e-12 else (0.0, 0.0))
+            return after[share]
+
         for share in shares:
             mixed, cost_in = outs[share]
             if mixed.total() <= 0 or mixed.get(product, 0.0) <= 1e-9:
                 continue
-            # the same design with the mixing ratio a splitter step off either way
-            off = [outs[round(sh, 6)][0] for sh in (share - SHARE_SLOP, share + SHARE_SLOP) if round(sh, 6) in outs] if len(srcs) == 2 else []
-            if len(srcs) == 2 and (share - SHARE_SLOP <= 0 or share + SHARE_SLOP >= 1):
-                off.append(outflow(reactor, min(0.999, max(0.001, share + (SHARE_SLOP if share + SHARE_SLOP >= 1 else -SHARE_SLOP))))[0])
-            for cols, ups, cfgs, factors in combos:
-                purity, total = purity_after(mixed, factors)
-                if total <= 1e-12:
-                    continue
-                robust = min([purity] + [purity_after(m, factors)[0] for m in off])
-                comp = Stream({k: v * factors.get(k, 1.0) / total for k, v in mixed.items()})
-                out.append(Train(reaction, reactor, list(srcs), share, cols, ups, cfgs, comp, robust, total, cost_in.scaled(1 / total), taken | set(cols), upstream))
+            here = robust = purities(share)
+            if len(srcs) == 2:  # the worst with the mixing ratio a splitter step off either way
+                off = [purities(round(min(0.999, max(0.001, share + d)), 6)) for d in (-SHARE_SLOP, SHARE_SLOP)]
+                robust = [min(trio) for trio in zip(here, *off)]
+            for (cols, ups, cfgs, factors, used, _keep), (nominal, total), (worst_purity, _t) in zip(combos, here, robust):
+                if total > 1e-12:
+                    out.append(Train(reaction, reactor, list(srcs), share, cols, ups, cfgs, mixed, factors, cost_in, nominal, worst_purity, total, used, upstream))
     return out
 
 
