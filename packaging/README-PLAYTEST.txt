@@ -9,6 +9,7 @@ HOW TO RUN
 
 CONTROLS
   F11            fullscreen / window
+  M              music on / off
   Ctrl + / -     bigger / smaller UI      Ctrl 0   automatic UI size
   Esc            cancel, or open the menu (save, load, quit)
   Ctrl Q         quit (the run is autosaved)

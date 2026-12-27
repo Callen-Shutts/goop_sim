@@ -4,7 +4,7 @@ import pytest
 
 # No test opens a real window or sound device. Set before any test module imports pygame.
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+os.environ["SDL_AUDIODRIVER"] = "dummy"  # no music out of the speakers while testing
 
 
 @pytest.fixture(autouse=True)

@@ -5,6 +5,7 @@ first launch. Saves go to a temporary folder, never the player's own."""
 
 import os
 import shutil
+import sys
 import tempfile
 
 SMOKE_SEED = 12345
@@ -32,12 +33,24 @@ def run(frames: int = 60) -> None:
     try:
         import pygame
 
+        from goop_sim import music
         from goop_sim.game import Game
         from goop_sim.scenes.store import StoreScene
 
+        # A packaged build and a checkout carry the soundtrack; a plain wheel install doesn't (the
+        # files live outside the package) and plays without music.
+        has_music = getattr(sys, "frozen", False) or music.music_dir().is_dir()
+        if has_music:
+            for name in {t for tracks in music.PLAYLISTS.values() for t in tracks}:
+                if not music.track_path(name).is_file():
+                    raise RuntimeError(f"missing music: {music.track_path(name)}")
         game = Game(fullscreen=False, title=True)
         try:
             _frames(game, frames)  # title screen
+            if has_music and pygame.mixer.get_init() and game.music.track is None:
+                raise RuntimeError("the title music didn't start")
+            game.start_tutorial()
+            _frames(game, frames)  # the tutorial and its guide
             game.new_run(SMOKE_SEED)
             _frames(game, frames)  # the plant
             game.change_scene(StoreScene(game, game.run_state))

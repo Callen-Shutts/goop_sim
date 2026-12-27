@@ -37,10 +37,18 @@ class RunState:
     """
 
     def __init__(self, seed: int | None = None):
+        self._setup(seed)
+        self._deal_first()
+
+    def _setup(self, seed: int | None, chem=None, deal: bool = True) -> None:
+        """Everything a run starts with but its first contract: the chemistry (rolled unless
+        given), an empty plant with its WASTE outlet, the dealt hand (unless `deal` is False),
+        money and store state. The tutorial (run/tutorial.py) builds its run from this too."""
         # A new run's seed is meant to be unpredictable; everything after it comes from self.rng.
         self.seed = seed if seed is not None else random.randrange(2**31)  # noqa: TID251
         self.rng = random.Random(self.seed)
-        self.chem = generate_chemistry(self.rng)
+        self.chem = chem if chem is not None else generate_chemistry(self.rng)
+        self.tutorial = False  # the guided tutorial run: never saved, ends back at the title screen
         self.namer = Namer()
         self.net = Network()
         self.feeds: dict[
@@ -49,7 +57,7 @@ class RunState:
         self.products: list[Outlet] = []  # one PRODUCT outlet per order; more are added as contracts grow
         self.waste = Outlet("WASTE", n_in=3)
         self.net.add(self.waste)
-        self.inventory: list[Equipment] = starting_hand(self.rng, self.chem, self.namer)
+        self.inventory: list[Equipment] = starting_hand(self.rng, self.chem, self.namer) if deal else []
         self.money = START_MONEY
         self.earned = 0
         self.level = 1
@@ -68,6 +76,9 @@ class RunState:
         self.bonus_payout: Payout | None = None
         self.in_bonus = False
         self._bonus_job: dict | None = None
+
+    def _deal_first(self) -> None:
+        """Roll contract 1 and make sure the dealt hand can beat it, then start it."""
         first = make_contract(self.level, self.chem, self.rng)
         # No store before contract 1: if the dealt hand can't reach its purity, deal what can
         # (more stages, a decanter, a better reactor); failing that, ask only for what it reaches.
@@ -106,6 +117,7 @@ class RunState:
             ("bonus_payout", None),
             ("in_bonus", False),
             ("_bonus_job", None),
+            ("tutorial", False),
         ):
             self.__dict__.setdefault(key, value)
         # Saves from before reactions kept volume made 1 product per extent (2A + 3C -> D). Fix
@@ -204,6 +216,7 @@ class RunState:
         def cancelled():
             return cancel is not None and cancel.is_set()
 
+        scale = dict.fromkeys(rolled, 1.0)
         for _round in range(FEED_ROUNDS):
             need = solver.measure_feed(owned, self.chem, contract, caps, cancel=cancel)
             for _ in range(4):
@@ -219,8 +232,10 @@ class RunState:
             if need is None or cancelled():
                 return
             # Each raw feed on its own: a plant draws them in its own ratio, not the rolled one.
+            # Never less than an earlier round gave: two near-equal designs with different ratios
+            # could otherwise swap places every round, each short of the feed sized for the other.
             scale = {
-                s: max(1.0, min(FEED_TOPUP_MAX, FEED_HEADROOM * need.get(s, 0.0) / st.total()))
+                s: max(scale[s], min(FEED_TOPUP_MAX, FEED_HEADROOM * need.get(s, 0.0) / st.total()))
                 for s, st in rolled.items()
             }
             contract.feeds = {

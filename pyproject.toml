@@ -1,6 +1,6 @@
 [project]
 name = "goop-sim"
-version = "0.2.0a1"
+version = "0.2.0a5"
 description = "A 2D goop simulation game"
 requires-python = ">=3.11"
 dependencies = ["pygame-ce>=2.5"]
@@ -81,6 +81,7 @@ max-complexity = 15
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S301", "S603", "T20"]
 "tools/**" = ["T20", "S603", "S607"]     # tools run git, uv and the game as subprocesses
+"tools/soundtrack/tracks.py" = ["C901"]  # each function is one piece's score, written out in order
 "src/goop_sim/scenes/**" = ["PLW0603"]  # relayout() rebinds the module-level layout on resize
 "src/goop_sim/run/saves.py" = ["S301"]  # loads only the game's own save files
 

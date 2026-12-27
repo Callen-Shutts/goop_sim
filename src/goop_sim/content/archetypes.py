@@ -208,29 +208,29 @@ CATALOG: list[Archetype] = [
     # columns: stages against capacity
     Archetype("column.standard", "column", "Tray column", "General purpose: set its cut on the faceplate."),
     Archetype(
-        "column.flash", "column", "Flash drum", "3 stages: rough cuts of easy splits only (parts bin)."
+        "column.flash", "column", "Flash drum", "2 stages: rough cuts of easy splits only (parts bin)."
     ),
     Archetype(
         "column.sharp",
         "column",
         "Packed column",
         "More stages, less capacity.",
-        _column((20, 26, 32), (90, 120, 160)),
+        _column((10, 13, 16), (90, 120, 160)),
     ),
     Archetype(
         "column.capacity",
         "column",
         "High-capacity tower",
         "Takes big flows, few stages.",
-        _column((8, 10, 12), (300, 420, 560)),
+        _column((4, 5, 6), (300, 420, 560)),
     ),
     Archetype(
         "column.polisher",
         "column",
         "Superfractionator",
         "Very many stages, small: for close boilers.",
-        _column((36, 46, 60), (45, 60, 80)),
-        "uncommon",
+        _column((30, 30, 30), (80, 80, 80)),
+        "rare",
     ),
     # decanters
     Archetype(
@@ -280,9 +280,13 @@ def archetype_of(eq: Equipment) -> Archetype:
     )
 
 
-def sold(kind: str | None = None) -> list[Archetype]:
-    """Archetypes the store can stock (standard ones are only dealt)."""
-    return [a for a in CATALOG if a.build and (kind is None or a.kind == kind)]
+def sold(kind: str | None = None, rarity: str = RARITIES[-1]) -> list[Archetype]:
+    """Archetypes the store can stock at `rarity` (standard ones are only dealt)."""
+    return [
+        a
+        for a in CATALOG
+        if a.build and (kind is None or a.kind == kind) and tier(a.min_rarity) <= tier(rarity)
+    ]
 
 
 def make(

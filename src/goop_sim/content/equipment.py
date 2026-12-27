@@ -46,7 +46,7 @@ def make_reactor(rng: random.Random, namer: Namer, chem: Chemistry, reaction: Re
 
 
 def make_column(
-    rng: random.Random, namer: Namer, chem: Chemistry, stages=(10, 12, 14, 16), rated=(100, 150, 200, 300)
+    rng: random.Random, namer: Namer, chem: Chemistry, stages=(5, 6, 7, 8), rated=(100, 150, 200, 300)
 ) -> Separator:
     """A tray column: distils by the run's volatility ladder at a cut the player sets."""
     return Separator(
@@ -112,7 +112,7 @@ def price_of(eq: Equipment) -> int:
     elif isinstance(eq, Decanter):
         value = 150 + 0.5 * eq.rated_gpm + 3000 * max(0.0, 0.06 - eq.leak)
     elif isinstance(eq, Separator) and eq.distills:
-        value = 60 + 10 * eq.stages + 0.7 * eq.rated_gpm  # stages are what you pay for
+        value = 60 + 20 * eq.stages + 0.7 * eq.rated_gpm  # stages are what you pay for
     elif isinstance(eq, Separator):
         value = 100 + 600 * split_sharpness(eq) ** 4 + 0.7 * eq.rated_gpm
     elif isinstance(eq, Splitter):
@@ -135,7 +135,7 @@ def starting_hand(rng: random.Random, chem: Chemistry, namer: Namer) -> list[Equ
         make_pump(rng, namer, chem),
         make_pump(rng, namer, chem),
         make_tank(rng, namer, chem),
-        make_column(rng, namer, chem, stages=(12, 14, 16)),
+        make_column(rng, namer, chem, stages=(6, 7, 8)),
         make_splitter(rng, namer, chem),
     ]
     if len(chem.raws_at(1)) > 1:

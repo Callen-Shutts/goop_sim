@@ -40,3 +40,10 @@ def test_one_run_in_detail_reports_every_contract():
         assert lv.ok, lv
         assert all(d > 0 for d in lv.delivered)
         assert lv.feed_scale >= 1.0
+
+
+def test_feed_sizing_settles_between_near_equal_designs():
+    """Seed 200's contract 3 has two designs that draw A and B in different ratios; each sizing
+    round used to prefer the other one and leave it short of feed."""
+    r = beatability.rails(200, 3, beatability.DT)
+    assert r.stuck_at is None, r.levels[-1]

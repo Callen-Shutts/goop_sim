@@ -42,7 +42,7 @@ TYPES = [
         "uncommon",
     ),
     UpgradeType(
-        "upgrade.retray", "Re-tray", "Add stages to one column.", ("column",), (5, 9, 15), (200, 300, 430)
+        "upgrade.retray", "Re-tray", "Add stages to one column.", ("column",), (3, 5, 8), (200, 300, 430)
     ),
     UpgradeType(
         "upgrade.impeller",

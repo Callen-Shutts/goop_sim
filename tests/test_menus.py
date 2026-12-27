@@ -21,7 +21,7 @@ from goop_sim.scenes.title import TitleScene
 
 @pytest.fixture
 def game():
-    g = Game(fullscreen=False)
+    g = Game(fullscreen=False, title=True)
     pygame.display.set_mode(settings.MIN_SIZE)
     g.apply_size()  # 1280x720 at scale 1: layout and window pixels are the same
     yield g
