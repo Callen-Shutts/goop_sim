@@ -40,7 +40,7 @@ CLICK_SLOP = 4
 SIM_SPEED = 60.0  # simulated seconds per real second at 1x
 SPEEDS = (1, 4, 16)
 MAX_SUBSTEP = 2.0  # simulated seconds per Network.step
-IDLE_END = 1.5  # real seconds with no flow and no feed before "out of feed"
+IDLE_END = 1.5  # real seconds with no flow, no feed and empty tanks before "out of feed"
 DRY_END = 6.0  # real seconds with a raw feed empty and no on-spec product arriving before "out of feed"
 INLET_GAP = 90  # vertical spacing of the inlets down the left edge
 ZOOMS = (0.4, 0.5, 0.67, 0.8, 1.0, 1.25, 1.5, 2.0)
@@ -469,6 +469,7 @@ class PlayScene(Scene):
         if eq is None:
             self.say(f"Need ${part.price} for a {part.title.lower()}.", ok=False)
             return
+        self.history.bought(eq)
         self.sell_mode = False
         self.scroll = self.max_scroll()  # show the new card
         self.say(f"Bought {eq.name} {part.title.lower()} for ${part.price}.")
@@ -484,6 +485,7 @@ class PlayScene(Scene):
     def sell(self, eq) -> None:
         price = self.run.sell_price(eq)
         if self.run.sell(eq):
+            self.history.sold(eq)
             self.say(f"Sold {eq.name} for ${price:,}.")
             self.scroll = min(self.scroll, self.max_scroll())
             if not self.run.inventory:
@@ -822,10 +824,17 @@ class PlayScene(Scene):
                 return
         self.idle = 0.0 if moved > 1e-6 else self.idle + dt
         # With one raw feed empty the others can keep a pump busy forever (B pumped to WASTE),
-        # so also give up once no on-spec product has arrived for a while.
-        self.starved = 0.0 if self._accepted() > accepted + 1e-6 else self.starved + dt
-        if self.run.feed_empty and (self.idle >= IDLE_END or self.starved >= DRY_END):
+        # so also give up once no on-spec product has arrived for a while. The wait starts when
+        # the feed runs dry: a start-up or a batch in a tank before that doesn't count.
+        dry = self.run.feed_empty
+        self.starved = self.starved + dt if dry and self._accepted() <= accepted + 1e-6 else 0.0
+        # An idle plant with liquid still in a tank gets the longer wait: time to open its pump.
+        idle = self.idle >= IDLE_END and not self._tanks_hold_liquid()
+        if dry and (idle or self.starved >= DRY_END):
             self.show_result("dry")
+
+    def _tanks_hold_liquid(self) -> bool:
+        return any(isinstance(eq, Tank) and eq.volume_gal >= 1.0 for eq in self.net.equipment)
 
     def _accepted(self) -> float:
         return sum(o.accepted.total() for o in self.run.products)

@@ -1,4 +1,5 @@
 FPS = 60
+MAX_FRAME_S = 0.1  # longest time one frame may simulate: a hitch slows the plant instead of skipping ahead
 TITLE = "Goop Sim"
 # Start fullscreen at the display's own resolution. F11 toggles a resizable window.
 FULLSCREEN = True

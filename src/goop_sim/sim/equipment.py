@@ -16,6 +16,7 @@ class Equipment:
     trait: str = ""  # archetype key, e.g. "pump.booster" (see content/archetypes.py); "" = plain
     rarity: str = "common"  # "common", "uncommon" or "rare"
     upgrades: list[str] = field(default_factory=list)  # titles of store upgrades applied, in order
+    discount: int = 0  # how far below its worth it was bought (parts bin): not paid back on selling
 
     def reset(self) -> None:
         """Clear anything the process left behind (contents, readings)."""

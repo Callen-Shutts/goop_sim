@@ -511,3 +511,22 @@ def test_delta_text_cases():
     assert delta_text(s, None) == ("NONE OWNED", 0)
     assert delta_text(s, 1.0) == ("SAME AS BEST", 0)
     assert delta_text(Stat("X", 120, "", 200), 100) == ("+20% VS BEST", 1)
+
+
+def test_reselling_a_part_never_pays():
+    from goop_sim.content.parts import PARTS
+    from goop_sim.content.upgrades import UPGRADE_TYPES, Upgrade
+
+    run = RunState(seed=0)
+    for part in PARTS:
+        run.money = 1000
+        eq = run.buy_part(part.key)
+        assert sell_price(eq) == pytest.approx(part.price / 2, abs=5)  # half, to the nearest $10
+        assert run.sell(eq) and run.money < 1000
+    run.money = 1000
+    drum = run.buy_part("flash")
+    before, worth = sell_price(drum), price_of(drum)
+    Upgrade(UPGRADE_TYPES["upgrade.retray"], "rare").apply(drum)
+    assert sell_price(drum) - before == pytest.approx(
+        (price_of(drum) - worth) / 2, abs=10
+    )  # upgrades still count
