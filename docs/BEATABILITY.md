@@ -100,6 +100,9 @@ After weaker columns, connected reactions, by-products and blended feeds (2026-1
 0-299) had one miss, seed 200's contract 3: two near-equal designs drew A and B in different ratios,
 and every sizing round preferred the other one. `ensure_feed` now never gives back feed between rounds.
 
+After product traits, crystallisers and membranes (2026-12-28): 300/300 runs (seeds 0-299) beat all 8
+contracts, buying one card of a pair or the other in turn.
+
 ## What the first run found
 
 Before any of the fixes above, **100 of 100 runs got stuck by contract 4** with the old

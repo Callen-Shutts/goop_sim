@@ -215,12 +215,12 @@ runs per player type, because the solver has more designs to try and the simulat
 
 | | fail before #6 | fail before #9 | avg contracts done |
 |---|---|---|---|
-| **weighted mix** | **22.5%** | | |
+| **weighted mix** | **20.0%** | | |
 | smart | 0.0% | 0.0% | 8.00 |
-| impulsive | 70.8% | 79.2% | 4.17 |
-| frugal | 4.2% | 8.3% | 7.83 |
+| impulsive | 62.5% | 66.7% | 4.67 |
+| frugal | 4.2% | 4.2% | 7.88 |
 
-Inside the 10-30% target. Median cash after shopping is $5.0k before contract 8.
+Inside the 10-30% target. Median cash after shopping is $5.6k before contract 8.
 
 ## How we got here
 
