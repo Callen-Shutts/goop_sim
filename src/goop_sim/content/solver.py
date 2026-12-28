@@ -512,7 +512,7 @@ def _plan(trains, orders, feed_available: Stream) -> Plan:
     return Plan(trains, orders, purities, need, feed_available)
 
 
-MIN_PURITY = 0.40  # an order is never capped below this
+MIN_PURITY = 0.25  # an order is never capped below this
 
 
 def cap_purities(contract, owned, chem, rounds: int = 5) -> list:

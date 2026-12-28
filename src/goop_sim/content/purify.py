@@ -18,6 +18,9 @@ from goop_sim.sim.chemistry import BOILS_TOGETHER_LIMIT, HEAT_LOSS
 from goop_sim.sim.equipment import Crystalliser, Separator
 from goop_sim.sim.stream import Stream
 
+# A design may only count on crystals from a stream this much richer than where freezing starts. Right
+# at the edge a hair's change in the feed stops the crystals, or a few gallons cost thousands.
+RICH_MARGIN = 0.05
 PARTNER_PER_GAL = 1 / BOILS_TOGETHER_LIMIT - 1  # what a column leaves with each gallon of the product
 
 
@@ -79,9 +82,10 @@ def _column(shares, cooked, waste, pairs, amounts):
 
 
 def _crystals(unit, product, amounts):
-    if amounts[product] < max(amounts):
-        return [0.0] * len(amounts)  # something else would freeze out
-    solid, trapped = unit.crystals(sum(amounts), amounts[product])
+    total = sum(amounts)
+    if amounts[product] < (unit.freeze_from + RICH_MARGIN) * total:
+        return [0.0] * len(amounts)
+    solid, trapped = unit.crystals(total, amounts[product])
     out = [v * trapped for v in amounts]
     out[product] = solid
     return out

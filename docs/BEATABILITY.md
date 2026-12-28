@@ -60,6 +60,12 @@ It is a lower bound. A player can always do at least this well.
 - **Specs only a wasteful design reaches** (2026-12-28). Near its limit a purity can need a design whose
   reactors take more feed to fill than the 10x cap allows, however small the orders are. The orders
   then keep their size and every purity drops 4 points, up to three times, until the feed fits.
+- **Crystals with room to spare** (2026-12-28). The first 300-run check with crystallisers had four
+  runs stuck. Their designs fed a crystalliser barely over 60%, where a hair's change in the feed
+  stops the crystals or a few gallons cost thousands. A design now only counts on crystals from a
+  stream 5 points richer than that (`purify.RICH_MARGIN`).
+- **A second early backstop** (2026-12-28). If the one backstop before contracts 2 and 3 leaves an
+  order under 55%, the store may lean on two (`store.POOR_PURITY`). Purities are never capped below 25%.
 - **Chemistry.** A two-species feed is shipped near reaction 1's stoichiometric ratio, and both
   species react, so nothing in the feed is inert or in big excess.
 

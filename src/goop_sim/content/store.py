@@ -171,6 +171,9 @@ KITS = (
 SINGLE_KITS = (("decanter.standard",), ("column.sharp",), ("crystalliser.standard",), ("membrane.standard",))
 
 
+POOR_PURITY = 0.55  # an early order one backstop can't get past this gets two
+
+
 def kit_size(level: int) -> tuple[int, str]:
     """How many backstops (and how rare) the store may lean on for the visit before `level`: one
     uncommon before contracts 2 and 3, two after. A contract with a hard split then asks for less
@@ -184,21 +187,32 @@ def backstop_kit(rng, chem, contract=None, owned=(), level: int = 99) -> list[Eq
     lets `owned` reach the contract's purities best. Contract purities are capped to what the plant reaches with
     these (see solver.cap_purities), and the NEEDED offers always converge on that."""
     size, rarity = kit_size(level)
-    scratch = Namer()
-    choices = [keys for keys in (SINGLE_KITS if size == 1 else KITS) if len(_stocked(keys, chem)) == size]
-    kits = [[make(ARCHETYPES[key], rng, scratch, chem, rarity) for key in keys] for keys in choices]
     if contract is None:
-        return kits[0]
-    kits.sort(key=lambda kit: sum(price_of(eq) for eq in kit))
-    for kit in kits:
-        if solver.reaches_all([*owned, *kit], chem, contract):
-            return kit  # the cheapest that gets everything there
+        return _kits(rng, chem, size, rarity)[0]
 
     def reach(kit):
         plan = solver.solve([*owned, *kit], chem, contract)
-        return sum(min(p, o.purity + solver.PURITY_MARGIN) for o, p in zip(contract.orders, plan.purities))
+        capped = [min(p, o.purity + solver.PURITY_MARGIN) for o, p in zip(contract.orders, plan.purities)]
+        return sum(capped), min(capped)
 
-    return max(kits, key=reach)  # equally good: the cheaper backstops, which come first
+    while True:
+        kits = _kits(rng, chem, size, rarity)
+        for kit in kits:
+            if solver.reaches_all([*owned, *kit], chem, contract):
+                return kit  # the cheapest that gets everything there
+        scored = [(reach(kit), kit) for kit in kits]
+        (_total, worst), best = max(scored, key=lambda e: e[0][0])  # equally good: the cheaper, first
+        if size == 2 or worst >= POOR_PURITY:
+            return best
+        size = 2  # one unit would leave an order not worth making
+
+
+def _kits(rng, chem, size: int, rarity: str) -> list[list[Equipment]]:
+    """Every backstop kit of `size` units, cheapest first."""
+    scratch = Namer()
+    choices = [keys for keys in (SINGLE_KITS if size == 1 else KITS) if len(_stocked(keys, chem)) == size]
+    kits = [[make(ARCHETYPES[key], rng, scratch, chem, rarity) for key in keys] for keys in choices]
+    return sorted(kits, key=lambda kit: sum(price_of(eq) for eq in kit))
 
 
 def _fix_candidates(rng, chem, scratch, level, order, owned) -> list[Equipment]:
