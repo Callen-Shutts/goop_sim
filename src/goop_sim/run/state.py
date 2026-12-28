@@ -5,7 +5,7 @@ import random
 import threading
 
 from goop_sim.content import solver
-from goop_sim.content.equipment import Namer, level_grant, starting_hand
+from goop_sim.content.equipment import Namer, level_grant, price_of, starting_hand
 from goop_sim.content.parts import PART
 from goop_sim.content.store import Offer, backstop_kit, fixing_item, reroll_offers, sell_price, stock_store
 from goop_sim.content.upgrades import Upgrade
@@ -359,11 +359,18 @@ class RunState:
             self.contract, purities, self.offspec_total, self.spill_total, self.steam_total, self.bought_total
         )
 
+    def _bank(self) -> Payout:
+        """Add the payout to the cash. Bought feed can cost more than the contract pays (it is
+        charged on every attempt), but the balance never goes below $0, like a bonus forfeit."""
+        payout = self.preview_payout()
+        change = max(-self.money, payout.total)
+        self.money += change
+        self.earned += change
+        return payout
+
     def complete_contract(self) -> Payout:
         """Pay out the met contract and stock the store. Call once per contract."""
-        payout = self.preview_payout()
-        self.money += payout.total
-        self.earned += payout.total
+        payout = self._bank()
         self.last_payout = payout
         self.reroll_cost = REROLL_COST
         self.deal_next()
@@ -488,9 +495,7 @@ class RunState:
 
     def complete_bonus(self) -> Payout:
         """Pay out the met bonus contract; back to the store."""
-        payout = self.preview_payout()
-        self.money += payout.total
-        self.earned += payout.total
+        payout = self._bank()
         self.bonus_payout = payout
         self.bonus_result = "won"
         self.in_bonus = False
@@ -582,6 +587,7 @@ class RunState:
             return None
         self.money -= part.price
         eq = part.build(self.namer, self.chem)
+        eq.discount = price_of(eq) - part.price
         self.inventory.append(eq)
         return eq
 

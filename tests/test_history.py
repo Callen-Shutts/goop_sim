@@ -82,3 +82,41 @@ def test_new_edit_clears_redo_and_limit_applies():
     assert hist.redo_stack
     hist.record()
     assert not hist.redo_stack
+
+
+def test_undo_never_takes_back_a_purchase():
+    run = RunState(seed=5)
+    hist = History(run)
+    pump = first(run, Pump)
+    hist.record()
+    place(run, pump, (200, 300))
+    part = run.buy_part("mixer")
+    hist.bought(part)
+    money = run.money
+
+    assert hist.undo()
+    assert pump in run.inventory and part in run.inventory  # paid for, so it stays
+    assert hist.redo()
+    assert pump in run.net.equipment and part in run.inventory
+    assert run.money == money
+
+
+def test_undo_never_brings_back_a_sold_unit():
+    run = RunState(seed=5)
+    hist = History(run)
+    tank = first(run, Tank)
+    hist.record()
+    place(run, tank, (300, 300))
+    hist.record()
+    run.net.connect(Port(run.feed, "out"), Port(tank, "in"))
+    hist.record()
+    run.net.remove(tank)
+    tank.pos = None
+    run.inventory.append(tank)
+    assert run.sell(tank)
+    hist.sold(tank)
+
+    while hist.undo():
+        assert tank not in run.owned and run.net.pipes == []
+    while hist.redo():
+        assert tank not in run.owned and run.net.pipes == []

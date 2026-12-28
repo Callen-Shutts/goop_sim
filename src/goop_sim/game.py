@@ -306,6 +306,7 @@ class Game:
     def update(self, dt: float) -> None:
         """One frame of logic. The pause menu stops the scene (and the plant) while it is open."""
         self.music.update(dt)
+        dt = min(dt, settings.MAX_FRAME_S)
         if self.overlay is not None:
             self.overlay.update(dt)
             return

@@ -151,3 +151,12 @@ def test_the_solver_builds_one_pump_per_raw_feed():
     assert set(need) == {"A", "B"} and all(v > 0 for v in need.values())
     res = solver.verify(hand, chem, c, dt=5)
     assert res.ok, res.note
+
+
+def test_bought_feed_never_puts_the_balance_below_zero():
+    run = RunState(seed=3)
+    run.money = 100
+    run.carried_bought = 5000.0  # drew a lot of bought feed over several attempts
+    payout = run.complete_contract()
+    assert payout.total < -100
+    assert run.money == 0 and run.earned == -100

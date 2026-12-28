@@ -98,7 +98,9 @@ def roll_markup(rng, rarity: str) -> float:
 
 
 def sell_price(eq: Equipment) -> int:
-    return int(round(price_of(eq) * SELL_BACK / 10) * 10)
+    """Half of what the unit is worth, less any discount it was bought at: a parts-bin unit sells
+    for half its fixed price, so buying parts to resell never pays."""
+    return int(round((price_of(eq) - eq.discount) * SELL_BACK / 10) * 10)
 
 
 # -- what goes in each slot ---------------------------------------------------------
