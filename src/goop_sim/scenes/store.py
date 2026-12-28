@@ -2,10 +2,10 @@ import pygame
 
 from goop_sim import settings
 from goop_sim.content.archetypes import archetype_of, kind_of
-from goop_sim.content.store import SALE_DISCOUNT, column_cut, compare, delta_text
+from goop_sim.content.store import SALE_DISCOUNT, column_cut, compare, delta_text, fix_routes
 from goop_sim.run.state import RESTARTS, RunState
 from goop_sim.scenes.base import Scene
-from goop_sim.sim.equipment import Decanter, Pump, Reactor, Separator, Tank
+from goop_sim.sim.equipment import Crystalliser, Decanter, Membrane, Pump, Reactor, Separator, Tank
 from goop_sim.ui import theme, widgets
 
 TOP = theme.TOOLBAR_HEIGHT
@@ -44,6 +44,8 @@ _ICON_FOR = {
     "reactor": Reactor("R"),
     "column": Separator("C"),
     "decanter": Decanter("D"),
+    "crystalliser": Crystalliser("CR"),
+    "membrane": Membrane("MB"),
     "pump": Pump("P"),
     "tank": Tank("T"),
 }
@@ -63,9 +65,13 @@ class StoreScene(Scene):
     one to keep it through a reroll; an optional bonus contract (the last one again, harder) to
     play before the next; sell spare units back. The new reaction's reactor is free."""
 
+    mood = "store"
+
     def __init__(self, game, run: RunState):
         super().__init__(game)
         self.run = run
+        run.settle_deal(wait=True)
+        self.restocking = False  # a reroll's new cards are being found in the background
         self.small = pygame.font.SysFont("consolas", 11)
         self.font = pygame.font.SysFont("consolas", 13)
         self.mid = pygame.font.SysFont("consolas", 15, bold=True)
@@ -78,6 +84,7 @@ class StoreScene(Scene):
         self.sell_armed = None  # inventory unit clicked once; a second click sells it
         self.bonus_armed = False  # PLAY BONUS clicked once; a second click starts it
         self.sell_scroll = 0
+        self.guide = None  # the tutorial's store guidance (scenes/tutorial.Guide), drawn on top
         theme.set_species(run.chem.species, run.chem.waste)
         run.schedule_bonus()
         if run.bonus_result == "won" and run.bonus_payout:
@@ -86,6 +93,15 @@ class StoreScene(Scene):
             self.say(f"Bonus contract failed: -${run.bonus.forfeit:,}.", ok=False)
 
     def update(self, dt: float) -> None:
+        if self.guide is not None:
+            self.guide.update(dt)
+        if self.restocking:
+            if not self.run.settle_deal():
+                return
+            self.restocking = False
+            kept = next((o for o in self.run.offers if o.locked), None)
+            self.say("New stock." + (f" Kept {kept.title}." if kept else ""))
+            self.saved()
         self.run.settle_feed()  # the next contract's feed is sized in the background
         self.run.settle_bonus()  # and so is the bonus contract's
 
@@ -157,6 +173,8 @@ class StoreScene(Scene):
         self.flash, self.flash_ok = text, ok
 
     def handle_event(self, event):
+        if self.guide is not None and not self.picking and self.guide.handle_event(event):
+            return
         if event.type == pygame.MOUSEMOTION:
             self.mouse = event.pos
         elif event.type == pygame.MOUSEWHEEL and SELL.collidepoint(self.mouse):
@@ -166,7 +184,7 @@ class StoreScene(Scene):
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 self.cancel()
-            elif event.key == pygame.K_RETURN and not self.picking:
+            elif event.key == pygame.K_RETURN and not self.picking and not self.restocking:
                 self.leave()
 
     def cancel(self) -> bool:
@@ -178,8 +196,8 @@ class StoreScene(Scene):
         self.bonus_armed = False
         return busy
 
-    def scene_record(self) -> dict:
-        return {"scene": "store"}
+    def scene_record(self) -> dict | None:
+        return None if self.run.tutorial else {"scene": "store"}
 
     def saved(self) -> None:
         """Autosave after anything that spends or earns money, so quitting can't undo a reroll."""
@@ -191,6 +209,10 @@ class StoreScene(Scene):
         return pygame.Rect(20, H - 52, 140, 42)
 
     def on_click(self, pos):  # noqa: C901 - complexity debt, see CONTRIBUTING.md
+        if self.restocking:  # the cards on show are about to go
+            if self.menu_rect().collidepoint(pos):
+                self.game.open_menu()
+            return
         if self.picking:
             for k, eq in enumerate(self.run.targets(self.picking)):
                 if self.pick_row(k).collidepoint(pos):
@@ -225,11 +247,12 @@ class StoreScene(Scene):
                         return
             return
         self.sell_armed = None
-        if self.reroll_rect().collidepoint(pos):
-            if self.run.reroll():
-                kept = next((o for o in self.run.offers if o.locked), None)
-                self.say("New stock." + (f" Kept {kept.title}." if kept else ""))
-                self.saved()
+        if self.reroll_rect().collidepoint(pos) and self.run.tutorial:
+            self.say("Rerolls are off in the tutorial.", ok=False)
+        elif self.reroll_rect().collidepoint(pos):
+            if self.run.reroll(wait=False):
+                self.restocking = True
+                self.say("Finding new stock...")
             else:
                 self.say("Not enough money to reroll.", ok=False)
         elif self.continue_rect().collidepoint(pos):
@@ -243,6 +266,9 @@ class StoreScene(Scene):
             return
         if offer.price > self.run.money:
             self.say(f"Not enough money for {offer.title} (${offer.price:,}).", ok=False)
+            return
+        if self.run.tutorial and not offer.needed and any(o.needed and not o.sold for o in self.run.offers):
+            self.say("Tutorial: buy the NEEDED card first.", ok=False)
             return
         if offer.is_upgrade:
             if not self.run.targets(offer):
@@ -280,6 +306,9 @@ class StoreScene(Scene):
         run = self.run
         if run.bonus is None or run.bonus_result or run.bonus_pending:
             return
+        if run.tutorial:
+            self.say("Bonus contracts are for real runs.", ok=False)
+            return
         if not self.bonus_armed:
             self.bonus_armed = True
             self.say(f"Click again to play the bonus contract. Failing it costs ${run.bonus.forfeit:,}.")
@@ -293,6 +322,9 @@ class StoreScene(Scene):
     def leave(self):
         from goop_sim.scenes.play import PlayScene
 
+        if self.run.tutorial:
+            self.game.new_run()  # the tutorial ends here
+            return
         self.run.advance(self.grant)
         self.game.change_scene(PlayScene(self.game, self.run))
 
@@ -302,9 +334,8 @@ class StoreScene(Scene):
         run = self.run
         surface.fill(theme.BACKGROUND)
         pygame.draw.rect(surface, theme.PANEL, (0, 0, W, TOP))
-        widgets.draw_text(
-            surface, self.mid, (14, TOP // 2), f"CONTRACT {run.level} COMPLETE", theme.OK, "midleft"
-        )
+        title = "TUTORIAL CONTRACT COMPLETE" if run.tutorial else f"CONTRACT {run.level} COMPLETE"
+        widgets.draw_text(surface, self.mid, (14, TOP // 2), title, theme.OK, "midleft")
         widgets.draw_text(surface, self.mid, (W - 14, TOP // 2), f"${run.money:,}", theme.WARN, "midright")
         if self.flash:
             text = widgets.fit_text(self.font, self.flash, W - 560)
@@ -326,16 +357,19 @@ class StoreScene(Scene):
         can_reroll = run.money >= run.reroll_cost
         locked = any(o.locked for o in run.offers)
         label = f"REROLL  ${run.reroll_cost}" + ("  (KEEPS LOCKED)" if locked else "")
+        if self.restocking:
+            label, can_reroll = "FINDING NEW STOCK...", False
         widgets.draw_button(
             surface, self.mid, self.reroll_rect(), label, theme.KEY if can_reroll else theme.KEY_DISABLED
         )
-        widgets.draw_button(
-            surface, self.mid, self.continue_rect(), "NEXT CONTRACT  [ENTER]", theme.KEY_ACTIVE
-        )
+        leave = "START A RUN  [ENTER]" if run.tutorial else "NEXT CONTRACT  [ENTER]"
+        widgets.draw_button(surface, self.mid, self.continue_rect(), leave, theme.KEY_ACTIVE)
         widgets.draw_button(surface, self.mid, self.menu_rect(), "MENU  [ESC]", theme.KEY)
 
         if self.picking:
             self.draw_picker(surface)
+        elif self.guide is not None:
+            self.guide.draw(surface)
 
     def draw_payout(self, surface):
         pay = self.run.last_payout
@@ -383,11 +417,17 @@ class StoreScene(Scene):
                 theme.TEXT,
                 "topright",
             )
-        needed = [o for o in self.run.offers if o.needed and not o.sold]
-        if needed:
-            cost = sum(o.price for o in needed)
+        routes = fix_routes(self.run.offers)
+        if routes[0]:
+            cost = min(sum(o.price for o in route) for route in routes)
             short = " - YOU'RE SHORT" if cost > self.run.money else ""
-            warn = f"YOUR PLANT CAN'T MEET THIS YET: BUY THE NEEDED CARD{'S' if len(needed) > 1 else ''} (${cost:,}){short}"
+            n = len(routes[0])
+            if len(routes) == 1:
+                which, price = f"THE NEEDED CARD{'S' if n > 1 else ''}", f"${cost:,}"
+            else:
+                which = "EITHER NEEDED CARD" if n == 1 else "THE NEEDED CARDS (ONE OF THE PAIR)"
+                price = f"FROM ${cost:,}"
+            warn = f"CAN'T MEET THIS YET: BUY {which} ({price}){short}"
             widgets.draw_text(surface, self.mid, (rect.right - 12, y + 24), warn, theme.ALARM, "topright")
         if self.grant:
             names = ", ".join(f"{eq.name} {archetype_of(eq).title.upper()}" for eq in self.grant)
@@ -438,7 +478,7 @@ class StoreScene(Scene):
             surface, self.font, (x, y), text, theme.WARN if warn else theme.TEXT, "topleft"
         )
         if nxt.bought:
-            widgets.draw_text(
+            end = widgets.draw_text(
                 surface,
                 self.font,
                 (end.right + 24, y),
@@ -446,6 +486,12 @@ class StoreScene(Scene):
                 theme.OK,
                 "topleft",
             )
+
+        # What makes the products awkward, as far as there is room (the plant view lists them all).
+        products = sorted({o.species for o in nxt.orders})
+        notes = [note for s in products if (note := widgets.trait_note(self.run.chem.props, s))]
+        text = widgets.fit_text(self.font, "   ".join(notes), W - 32 - end.right - 24)
+        widgets.draw_text(surface, self.font, (W - 32, y), text, theme.WARN, "topright")
 
     # -- cards -------------------------------------------------------------
 
@@ -506,7 +552,8 @@ class StoreScene(Scene):
         # Ribbons over the top edge: NEEDED, SALE, LOCKED.
         ribbons = []
         if offer.needed and not offer.sold:
-            ribbons.append((f"NEEDED: {offer.needed}", theme.ALARM, theme.TEXT))
+            either = "EITHER ONE" if offer.choice else "NEEDED"
+            ribbons.append((f"{either}: {offer.needed}", theme.ALARM, theme.TEXT))
         if offer.sale and not offer.sold:
             ribbons.append((f"SALE -{SALE_DISCOUNT:.0%}", theme.SALE, theme.BACKGROUND))
         x = rect.x + pad

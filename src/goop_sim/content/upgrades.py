@@ -42,7 +42,7 @@ TYPES = [
         "uncommon",
     ),
     UpgradeType(
-        "upgrade.retray", "Re-tray", "Add stages to one column.", ("column",), (5, 9, 15), (200, 300, 430)
+        "upgrade.retray", "Re-tray", "Add stages to one column.", ("column",), (3, 5, 8), (200, 300, 430)
     ),
     UpgradeType(
         "upgrade.impeller",
@@ -55,8 +55,8 @@ TYPES = [
     UpgradeType(
         "upgrade.debottleneck",
         "Debottleneck",
-        "Raise one reactor's, column's or decanter's rated flow.",
-        ("reactor", "column", "decanter"),
+        "Raise the rated flow of one reactor or separator.",
+        ("reactor", "column", "decanter", "crystalliser", "membrane"),
         (1.3, 1.5, 1.8),
         (200, 300, 430),
     ),

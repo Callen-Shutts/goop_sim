@@ -1,4 +1,4 @@
-"""The title screen: CONTINUE, NEW GAME (with an optional seed), LOAD, QUIT."""
+"""The title screen: CONTINUE, NEW GAME (with an optional seed), TUTORIAL, LOAD, QUIT."""
 
 import random
 
@@ -8,14 +8,24 @@ from goop_sim import version
 from goop_sim.run import saves
 from goop_sim.scenes.base import Scene
 from goop_sim.scenes.slots import ROW_W, SlotList
-from goop_sim.ui import theme, widgets
+from goop_sim.ui import theme, volume, widgets
+from goop_sim.ui.title_plant import TitlePlant
 
-BUTTON_W, BUTTON_H, BUTTON_GAP = 440, 50, 12
-MAIN = (("CONTINUE", "continue"), ("NEW GAME", "new"), ("LOAD", "load"), ("QUIT", "quit"))
+BUTTON_W, BUTTON_H, BUTTON_GAP = 400, 50, 12
+MARGIN = 40  # the menu stands on the left, the plant fills the rest
+MAIN = (
+    ("CONTINUE", "continue"),
+    ("NEW GAME", "new"),
+    ("TUTORIAL", "tutorial"),
+    ("LOAD", "load"),
+    ("QUIT", "quit"),
+)
 MAX_SEED = 2**31 - 1
 
 
 class TitleScene(Scene):
+    mood = "title"
+
     def __init__(self, game):
         super().__init__(game)
         self.font = pygame.font.SysFont("consolas", 13)
@@ -25,6 +35,7 @@ class TitleScene(Scene):
         self.page = "main"  # "main", "new" or "load"
         self.mouse = (0, 0)
         self.t = 0.0
+        self.plant = TitlePlant()
         self.message = ""
         self.slots: SlotList | None = None
         self.seed_text = ""
@@ -44,10 +55,7 @@ class TitleScene(Scene):
         return self.size[1] // 2 - 40
 
     def button_rect(self, i: int) -> pygame.Rect:
-        w, _h = self.size
-        return pygame.Rect(
-            w // 2 - BUTTON_W // 2, self.menu_top() + i * (BUTTON_H + BUTTON_GAP), BUTTON_W, BUTTON_H
-        )
+        return pygame.Rect(MARGIN, self.menu_top() + i * (BUTTON_H + BUTTON_GAP), BUTTON_W, BUTTON_H)
 
     def slots_origin(self) -> tuple[int, int]:
         return self.size[0] // 2 - ROW_W // 2, self.menu_top() - 20
@@ -55,6 +63,9 @@ class TitleScene(Scene):
     def back_rect(self) -> pygame.Rect:
         w, h = self.size
         return pygame.Rect(w // 2 - 90, min(h - 70, self.menu_top() + 340), 180, 44)
+
+    def volume_pos(self) -> tuple[int, int]:
+        return 12, self.size[1] - volume.HEIGHT - 10
 
     def seed_rect(self) -> pygame.Rect:
         w, _h = self.size
@@ -95,6 +106,8 @@ class TitleScene(Scene):
                 self.refresh()
         elif action in ("new", "load"):
             self.open_page(action)
+        elif action == "tutorial":
+            self.game.start_tutorial()
         elif action == "quit":
             self.game.quit()
 
@@ -126,6 +139,8 @@ class TitleScene(Scene):
                 self.act("continue" if self.latest else "new")
 
     def on_click(self, pos) -> None:
+        if volume.click(self.game, self.volume_pos(), pos):
+            return
         if self.page == "main":
             for i, (_label, action) in enumerate(MAIN):
                 if self.button_rect(i).collidepoint(pos):
@@ -146,6 +161,7 @@ class TitleScene(Scene):
 
     def update(self, dt: float) -> None:
         self.t += dt
+        self.plant.update(dt)
 
     # -- drawing ------------------------------------------------------------
 
@@ -169,42 +185,28 @@ class TitleScene(Scene):
             self.draw_load(surface)
         hint = "F11 FULLSCREEN  ·  CTRL +/- UI SCALE  ·  CTRL+Q QUIT"
         widgets.draw_text(surface, self.font, (w // 2, h - 20), hint, theme.MUTED)
+        volume.draw(surface, self.font, self.game, self.volume_pos(), self.mouse)
         widgets.draw_text(surface, self.font, (w - 12, h - 20), version.label(), theme.MUTED, "midright")
 
     def draw_banner(self, surface) -> None:
-        w, _h = self.size
-        top = self.menu_top() - 190
-        # A feed line running into a vessel and on to a product line, goop flowing through it.
-        y = top + 120
-        vessel = pygame.Rect(w // 2 - 34, y - 46, 68, 92)
-        a, b = theme.PALETTE[0], theme.PALETTE[2]
-        left = [(w // 2 - 330, y), (vessel.left, y)]
-        right = [(vessel.right, y), (w // 2 + 330, y)]
-        widgets.draw_pipe(surface, left, [(0.0, 1.0, a)], 200, self.t)
-        widgets.draw_pipe(surface, right, [(0.0, 1.0, b)], 200, self.t)
-        widgets.draw_vessel(surface, vessel, 18)
-        glass = pygame.Rect(vessel.centerx - 6, vessel.y + 16, 12, vessel.height - 32)
-        pygame.draw.rect(surface, theme.GLASS, glass)
-        level = glass.height * (0.55 + 0.1 * (pygame.math.Vector2(1, 0).rotate(self.t * 40).y))
-        pygame.draw.rect(surface, widgets.mix(a, b, 0.5), (glass.x, glass.bottom - level, glass.width, level))
-        widgets.draw_text(surface, self.huge, (w // 2, top + 20), "GOOP SIM", theme.TAG_TEXT)
-        widgets.draw_text(
-            surface, self.mid, (w // 2, top + 62), "A CHEMICAL ENGINEERING ROGUELIKE", theme.MUTED
-        )
+        w, h = self.size
+        x, top = self.button_rect(0).centerx, self.menu_top()
+        widgets.draw_text(surface, self.huge, (x, top - 130), "GOOP SIM", theme.TAG_TEXT)
+        widgets.draw_text(surface, self.mid, (x, top - 80), "A CHEMICAL ENGINEERING ROGUELIKE", theme.MUTED)
+        left = self.button_rect(0).right + 40
+        self.plant.draw(surface, pygame.Rect(left, 30, w - left - 24, h - 90))
 
     def draw_main(self, surface) -> None:
         for i, (label, action) in enumerate(MAIN):
             rect = self.button_rect(i)
             usable = action != "continue" or self.latest is not None
             hover = rect.collidepoint(self.mouse) and usable
-            fill = (
-                theme.KEY_ACTIVE
-                if action == "continue" and usable
-                else theme.KEY
-                if usable
-                else theme.KEY_DISABLED
-            )
+            # The lit key is the likely next step: CONTINUE with a save, TUTORIAL before a first run.
+            lit = action == ("continue" if self.latest else "tutorial")
+            fill = theme.KEY_ACTIVE if lit and usable else theme.KEY if usable else theme.KEY_DISABLED
             text = label
+            if action == "tutorial":
+                text = "TUTORIAL  ·  LEARN THE BASICS" if self.latest is None else label
             if action == "continue" and self.latest:
                 text = f"CONTINUE  ·  {self.latest.summary}"
             widgets.draw_button(

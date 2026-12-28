@@ -32,6 +32,7 @@ import goop_sim.run.contract as contract_mod
 import goop_sim.run.state as state_mod
 from goop_sim.content import solver
 from goop_sim.content.parts import PART
+from goop_sim.content.store import fix_routes
 from goop_sim.run.contract import settle
 from goop_sim.run.state import RunState
 from goop_sim.sim.equipment import REFLUX_DEFAULT, Mixer, Pump, Reactor, Separator, Splitter, Tank
@@ -121,7 +122,11 @@ def meets(owned, chem, contract) -> tuple[bool, list[float], float]:
         )
         made = max(made, 500.0)  # intermediates feed later reactions
         flow = 1.5 * made  # the reactor's outflow carries more than the product it yields
-        steam += sum((cfg[1] + 1) / (REFLUX_DEFAULT + 1) * flow for cfg in t.configs if cfg)
+        steam += sum(
+            (cfg[1] + 1) / (REFLUX_DEFAULT + 1) * flow
+            for col, cfg in zip(t.columns, t.configs)
+            if col.distills
+        )
     return not plan.purity_unmet, plan.purities, steam
 
 
@@ -359,7 +364,7 @@ def simulate(seed: int, policy: str, horizon: int) -> RunResult:
         run.reroll_cost = state_mod.REROLL_COST
         run.deal_next()
         result.could_buy_all.append(sum(o.price for o in run.offers) <= run.money)
-        need_total = sum(o.price for o in run.offers if o.needed)
+        need_total = min(sum(o.price for o in route) for route in fix_routes(run.offers))
         result.needed.append(need_total > 0)
         result.needed_unaffordable.append(need_total > run.money)
         result.needed_price.append(need_total)

@@ -5,9 +5,17 @@ import random
 import threading
 
 from goop_sim.content import solver
-from goop_sim.content.equipment import Namer, level_grant, starting_hand
+from goop_sim.content.equipment import Namer, level_grant, price_of, starting_hand
 from goop_sim.content.parts import PART
-from goop_sim.content.store import Offer, backstop_kit, fixing_item, reroll_offers, sell_price, stock_store
+from goop_sim.content.store import (
+    Offer,
+    backstop_kit,
+    fix_routes,
+    fixing_item,
+    reroll_offers,
+    sell_price,
+    stock_store,
+)
 from goop_sim.content.upgrades import Upgrade
 from goop_sim.run.contract import FEED_GAL, Contract, Payout, feed_name, make_bonus, make_contract, settle
 from goop_sim.sim.chemistry import generate_chemistry
@@ -21,6 +29,8 @@ REROLL_COST = 50
 REROLL_STEP = 25  # each reroll in the same store costs this much more
 FEED_HEADROOM = 1.15  # a contract's feed covers the solver's measured need by this much
 MIN_ORDER_GAL = 20  # orders too costly for any feed top-up shrink, but not below this
+EASE_ROUNDS = 4  # tries, each with every purity lower by EASE_PURITY, before giving up on sizing the feed
+EASE_PURITY = 0.04
 FEED_TOPUP_MAX = 10.0  # the feed for a contract can be raised up to this many times its rolled size
 FEED_ROUNDS = (
     4  # sizing rounds: each confirms its feed by measuring with it (a capped, short feed shrinks the orders)
@@ -37,10 +47,18 @@ class RunState:
     """
 
     def __init__(self, seed: int | None = None):
+        self._setup(seed)
+        self._deal_first()
+
+    def _setup(self, seed: int | None, chem=None, deal: bool = True) -> None:
+        """Everything a run starts with but its first contract: the chemistry (rolled unless
+        given), an empty plant with its WASTE outlet, the dealt hand (unless `deal` is False),
+        money and store state. The tutorial (run/tutorial.py) builds its run from this too."""
         # A new run's seed is meant to be unpredictable; everything after it comes from self.rng.
         self.seed = seed if seed is not None else random.randrange(2**31)  # noqa: TID251
         self.rng = random.Random(self.seed)
-        self.chem = generate_chemistry(self.rng)
+        self.chem = chem if chem is not None else generate_chemistry(self.rng)
+        self.tutorial = False  # the guided tutorial run: never saved, ends back at the title screen
         self.namer = Namer()
         self.net = Network()
         self.feeds: dict[
@@ -49,7 +67,7 @@ class RunState:
         self.products: list[Outlet] = []  # one PRODUCT outlet per order; more are added as contracts grow
         self.waste = Outlet("WASTE", n_in=3)
         self.net.add(self.waste)
-        self.inventory: list[Equipment] = starting_hand(self.rng, self.chem, self.namer)
+        self.inventory: list[Equipment] = starting_hand(self.rng, self.chem, self.namer) if deal else []
         self.money = START_MONEY
         self.earned = 0
         self.level = 1
@@ -68,6 +86,10 @@ class RunState:
         self.bonus_payout: Payout | None = None
         self.in_bonus = False
         self._bonus_job: dict | None = None
+        self._deal_job: dict | None = None  # the store being stocked in the background (see _deal)
+
+    def _deal_first(self) -> None:
+        """Roll contract 1 and make sure the dealt hand can beat it, then start it."""
         first = make_contract(self.level, self.chem, self.rng)
         # No store before contract 1: if the dealt hand can't reach its purity, deal what can
         # (more stages, a decanter, a better reactor); failing that, ask only for what it reaches.
@@ -82,16 +104,16 @@ class RunState:
         # The dealt columns start set up the way the solver would run them for contract 1.
         for train in solver.solve(self.owned, self.chem, first).trains.values():
             for col, config in zip(train.columns, train.configs):
-                if config is not None:
-                    col.cut, col.reflux = config
-                    col.retune()
+                col.configure(config)
         self.ensure_feed(first, self.owned)
         self.start_contract(first)
 
     # -- saving -----------------------------------------------------------
 
     def __getstate__(self) -> dict:
-        """Pickle everything but the background feed-sizing job (a thread); resume() restarts it."""
+        """Pickle everything but the background feed-sizing job (a thread); resume() restarts it. A
+        store still being stocked is waited for: half a store can't be saved."""
+        self.settle_deal(wait=True)
         state = dict(self.__dict__)
         state["_feed_job"] = None
         state["_bonus_job"] = None
@@ -106,6 +128,8 @@ class RunState:
             ("bonus_payout", None),
             ("in_bonus", False),
             ("_bonus_job", None),
+            ("_deal_job", None),
+            ("tutorial", False),
         ):
             self.__dict__.setdefault(key, value)
         # Saves from before reactions kept volume made 1 product per extent (2A + 3C -> D). Fix
@@ -183,14 +207,19 @@ class RunState:
             pipe.empty()
 
     def ensure_feed(
-        self, contract: Contract, owned: list[Equipment], cancel: threading.Event | None = None
+        self,
+        contract: Contract,
+        owned: list[Equipment],
+        cancel: threading.Event | None = None,
+        keep: bool = False,
     ) -> None:
         """Beatability guarantee for quantity: if `owned` can reach the contract's purities but
         the level solver's built plant, run in the real simulation, needs more feed than the
         contract has (with FEED_HEADROOM to spare), give it more. Feed is free; only purity is
         the player's problem. Up to FEED_TOPUP_MAX times the rolled feed; if even that isn't
         enough (deep products can cost ~1,000 gal of feed per gallon), the orders shrink until it
-        is (pay doesn't depend on quantity). Safe to call again (after a reroll).
+        is (pay doesn't depend on quantity). Safe to call again (after a reroll); with `keep`, the
+        feed an earlier call gave is only ever added to.
 
         Purity is re-checked against `owned` (the plant on rails) with the final feed: the solver's
         search can land on a worse design for a hair's change in feed composition (rounding the
@@ -204,23 +233,18 @@ class RunState:
         def cancelled():
             return cancel is not None and cancel.is_set()
 
+        scale = dict.fromkeys(rolled, 1.0)
+        if keep:
+            scale = {s: contract.feeds[s].total() / st.total() for s, st in rolled.items()}
         for _round in range(FEED_ROUNDS):
-            need = solver.measure_feed(owned, self.chem, contract, caps, cancel=cancel)
-            for _ in range(4):
-                if need is not None or cancelled():
-                    break
-                estimate = solver.feed_required(owned, self.chem, contract)
-                if estimate is None or all(o.quantity_gal <= MIN_ORDER_GAL for o in contract.orders):
-                    return  # purity is out of reach: the store's NEEDED offers are for that
-                shrink = min([0.8] + [0.8 * caps[s] / v for s, v in estimate.items() if v > 0])
-                for o in contract.orders:
-                    o.quantity_gal = max(MIN_ORDER_GAL, round(o.quantity_gal * shrink, -1))
-                need = solver.measure_feed(owned, self.chem, contract, caps, cancel=cancel)
+            need = self._workable_need(contract, owned, caps, cancel)
             if need is None or cancelled():
                 return
             # Each raw feed on its own: a plant draws them in its own ratio, not the rolled one.
+            # Never less than an earlier round gave: two near-equal designs with different ratios
+            # could otherwise swap places every round, each short of the feed sized for the other.
             scale = {
-                s: max(1.0, min(FEED_TOPUP_MAX, FEED_HEADROOM * need.get(s, 0.0) / st.total()))
+                s: max(scale[s], min(FEED_TOPUP_MAX, FEED_HEADROOM * need.get(s, 0.0) / st.total()))
                 for s, st in rolled.items()
             }
             contract.feeds = {
@@ -246,6 +270,33 @@ class RunState:
                 for o in contract.orders:
                     o.quantity_gal = max(MIN_ORDER_GAL, round(o.quantity_gal * shrink, -1))
 
+    def _workable_need(self, contract, owned, caps, cancel) -> Stream | None:
+        """What `owned` draws of each raw feed for the contract, made easier until that fits in
+        `caps`: smaller orders first. If even the smallest don't fit, filling the reactors is what
+        costs so much (a spec only a wasteful design reaches), so the original orders come back at a
+        lower purity, which opens up thriftier designs. None if nothing helps."""
+        asked = [o.quantity_gal for o in contract.orders]
+        for _ease in range(EASE_ROUNDS):
+            need = solver.measure_feed(owned, self.chem, contract, caps, cancel=cancel)
+            for _ in range(4):
+                if need is not None or (cancel is not None and cancel.is_set()):
+                    return need
+                estimate = solver.feed_required(owned, self.chem, contract)
+                if estimate is None:
+                    return None  # purity is out of reach: the store's NEEDED offers are for that
+                if all(o.quantity_gal <= MIN_ORDER_GAL for o in contract.orders):
+                    break
+                shrink = min([0.8] + [0.8 * caps[s] / v for s, v in estimate.items() if v > 0])
+                for o in contract.orders:
+                    o.quantity_gal = max(MIN_ORDER_GAL, round(o.quantity_gal * shrink, -1))
+                need = solver.measure_feed(owned, self.chem, contract, caps, cancel=cancel)
+            if need is not None:
+                return need
+            for o, quantity in zip(contract.orders, asked):
+                o.quantity_gal = quantity
+                o.purity = max(solver.MIN_PURITY, round(o.purity - EASE_PURITY, 2))
+        return None
+
     def schedule_feed(self) -> None:
         """Size the next contract's feed (ensure_feed) in a background thread, so opening the
         store or rerolling doesn't freeze the game. It works on a copy of the contract; the result
@@ -262,11 +313,17 @@ class RunState:
             "done": threading.Event(),
             "cancel": threading.Event(),
         }
-        owned = list(self.rails())
+        plants = self.rails()
 
         def compute():
             try:
-                self.ensure_feed(work, owned, cancel=job["cancel"])
+                # Enough feed whichever way you fix the plant: each size only adds to the last.
+                for i, owned in enumerate(plants):
+                    asked = [(o.quantity_gal, o.purity) for o in work.orders]
+                    self.ensure_feed(work, owned, cancel=job["cancel"], keep=i > 0)
+                    if i > 0 and asked != [(o.quantity_gal, o.purity) for o in work.orders]:
+                        # Easier orders can mean another design, so the first plant is checked again.
+                        self.ensure_feed(work, plants[0], cancel=job["cancel"], keep=True)
             finally:
                 job["done"].set()
 
@@ -297,9 +354,11 @@ class RunState:
             order.quantity_gal = done.quantity_gal
             order.purity = done.purity
 
-    def rails(self) -> list[Equipment]:
-        """What the plant will have for the next contract if you buy only the NEEDED offers."""
-        return self.owned + self.grant + [o.item for o in self.offers if o.needed and not o.is_upgrade]
+    def rails(self) -> list[list[Equipment]]:
+        """What the plant can have for the next contract if you buy only the NEEDED offers: one
+        list, or one per card where two of them do the same job."""
+        base = self.owned + self.grant
+        return [base + [o.item for o in route] for route in fix_routes(self.offers)]
 
     @property
     def offspec_total(self) -> float:
@@ -344,15 +403,61 @@ class RunState:
             self.contract, purities, self.offspec_total, self.spill_total, self.steam_total, self.bought_total
         )
 
-    def complete_contract(self) -> Payout:
-        """Pay out the met contract and stock the store. Call once per contract."""
+    def _bank(self) -> Payout:
+        """Add the payout to the cash. Bought feed can cost more than the contract pays (it is
+        charged on every attempt), but the balance never goes below $0, like a bonus forfeit."""
         payout = self.preview_payout()
-        self.money += payout.total
-        self.earned += payout.total
+        change = max(-self.money, payout.total)
+        self.money += change
+        self.earned += change
+        return payout
+
+    def complete_contract(self, wait: bool = True) -> Payout:
+        """Pay out the met contract and stock the store. Call once per contract. Without `wait` the
+        store is stocked in the background: see `dealing`."""
+        payout = self._bank()
         self.last_payout = payout
         self.reroll_cost = REROLL_COST
-        self.deal_next()
+        self._deal(self.deal_next, wait)
         return payout
+
+    def _deal(self, stock, wait: bool) -> None:
+        """Run `stock` (it fills the store), in a background thread unless `wait`: with a big plant
+        it can take many seconds. Until settle_deal says it is done, leave the run alone."""
+        if wait:
+            stock()
+            return
+        job: dict = {"done": threading.Event(), "error": None}
+
+        def work():
+            try:
+                stock()
+            except Exception as exc:  # raised again by settle_deal, on the caller's thread
+                job["error"] = exc
+            finally:
+                job["done"].set()
+
+        self._deal_job = job
+        threading.Thread(target=work, daemon=True).start()
+
+    @property
+    def dealing(self) -> bool:
+        """The store is still being stocked in the background."""
+        return self._deal_job is not None and not self._deal_job["done"].is_set()
+
+    def settle_deal(self, wait: bool = False) -> bool:
+        """True once a store stocked in the background is ready (at once if none is)."""
+        job = self._deal_job
+        if job is None:
+            return True
+        if wait:
+            job["done"].wait()
+        if not job["done"].is_set():
+            return False
+        self._deal_job = None
+        if job["error"] is not None:
+            raise job["error"]
+        return True
 
     def deal_next(self) -> None:
         """Roll the next contract, its free units and the store. Orders the plant couldn't reach
@@ -473,9 +578,7 @@ class RunState:
 
     def complete_bonus(self) -> Payout:
         """Pay out the met bonus contract; back to the store."""
-        payout = self.preview_payout()
-        self.money += payout.total
-        self.earned += payout.total
+        payout = self._bank()
         self.bonus_payout = payout
         self.bonus_result = "won"
         self.in_bonus = False
@@ -512,6 +615,11 @@ class RunState:
             offer.item.apply(target)
         else:
             self.inventory.append(offer.item)
+            if offer.choice:  # the other card did the same job: it is just another card now
+                for o in self.offers:
+                    if o.choice and o is not offer:
+                        o.needed, o.choice = "", False
+                offer.choice = False
         self.money -= offer.price
         offer.sold = True
         offer.locked = False
@@ -526,12 +634,17 @@ class RunState:
             o.locked = False
         offer.locked = not was
 
-    def reroll(self) -> bool:
-        """New stock in every slot except the locked one. Costs more each time per visit."""
+    def reroll(self, wait: bool = True) -> bool:
+        """New stock in every slot except the locked one. Costs more each time per visit. Without
+        `wait` the new cards are found in the background: see `dealing`."""
         if self.reroll_cost > self.money:
             return False
         self.money -= self.reroll_cost
         self.reroll_cost += REROLL_STEP
+        self._deal(self._restock, wait)
+        return True
+
+    def _restock(self) -> None:
         self.offers = reroll_offers(
             self.offers,
             self.rng,
@@ -543,7 +656,6 @@ class RunState:
             self.kit,
         )
         self.schedule_feed()
-        return True
 
     def sell_price(self, eq: Equipment) -> int:
         return sell_price(eq)
@@ -567,6 +679,7 @@ class RunState:
             return None
         self.money -= part.price
         eq = part.build(self.namer, self.chem)
+        eq.discount = price_of(eq) - part.price
         self.inventory.append(eq)
         return eq
 

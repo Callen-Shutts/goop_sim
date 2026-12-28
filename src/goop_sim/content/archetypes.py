@@ -14,7 +14,18 @@ from dataclasses import dataclass
 
 from goop_sim.content.equipment import Namer, default_cut
 from goop_sim.sim.chemistry import Chemistry, Reaction, side_reaction_for
-from goop_sim.sim.equipment import Decanter, Equipment, Mixer, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import (
+    Crystalliser,
+    Decanter,
+    Equipment,
+    Membrane,
+    Mixer,
+    Pump,
+    Reactor,
+    Separator,
+    Splitter,
+    Tank,
+)
 
 RARITIES = ("common", "uncommon", "rare")
 
@@ -40,7 +51,7 @@ def roll_rarity(rng: random.Random, level: int, floor: str = "common") -> str:
 @dataclass(frozen=True)
 class Archetype:
     key: str  # stored on the unit as `trait`
-    kind: str  # "pump", "tank", "reactor", "column", "decanter", "splitter", "mixer"
+    kind: str  # "pump", "tank", "reactor", "column", "decanter", "crystalliser", "membrane", "splitter", "mixer"
     title: str
     blurb: str  # one line: what it is for
     build: Callable | None = (
@@ -118,6 +129,31 @@ def _decanter(leak, rated):
             namer("D"),
             props=chem.props,
             leak=round(_pick(leak, t, rng, 0.1), 3),
+            rated_gpm=_round(_pick(rated, t, rng, 0.08), 10),
+        )
+
+    return build
+
+
+def _crystalliser(purity, rated):
+    def build(rng, namer, chem, t, reaction=None):
+        return Crystalliser(
+            namer("CR"),
+            props=chem.props,
+            crystal_purity=round(_pick(purity, t, rng), 3),
+            rated_gpm=_round(_pick(rated, t, rng, 0.08), 10),
+        )
+
+    return build
+
+
+def _membrane(medium_pass, large_pass, rated):
+    def build(rng, namer, chem, t, reaction=None):
+        return Membrane(
+            namer("MB"),
+            props=chem.props,
+            medium_pass=round(_pick(medium_pass, t, rng, 0.1), 3),
+            large_pass=round(_pick(large_pass, t, rng, 0.1), 3),
             rated_gpm=_round(_pick(rated, t, rng, 0.08), 10),
         )
 
@@ -208,29 +244,29 @@ CATALOG: list[Archetype] = [
     # columns: stages against capacity
     Archetype("column.standard", "column", "Tray column", "General purpose: set its cut on the faceplate."),
     Archetype(
-        "column.flash", "column", "Flash drum", "3 stages: rough cuts of easy splits only (parts bin)."
+        "column.flash", "column", "Flash drum", "2 stages: rough cuts of easy splits only (parts bin)."
     ),
     Archetype(
         "column.sharp",
         "column",
         "Packed column",
         "More stages, less capacity.",
-        _column((20, 26, 32), (90, 120, 160)),
+        _column((10, 13, 16), (90, 120, 160)),
     ),
     Archetype(
         "column.capacity",
         "column",
         "High-capacity tower",
         "Takes big flows, few stages.",
-        _column((8, 10, 12), (300, 420, 560)),
+        _column((4, 5, 6), (300, 420, 560)),
     ),
     Archetype(
         "column.polisher",
         "column",
         "Superfractionator",
         "Very many stages, small: for close boilers.",
-        _column((36, 46, 60), (45, 60, 80)),
-        "uncommon",
+        _column((30, 30, 30), (80, 80, 80)),
+        "rare",
     ),
     # decanters
     Archetype(
@@ -239,6 +275,21 @@ CATALOG: list[Archetype] = [
         "Decanter",
         "Splits by phase: organics up, water down. No steam.",
         _decanter((0.06, 0.04, 0.02), (200, 300, 420)),
+    ),
+    # units for what columns can't do
+    Archetype(
+        "crystalliser.standard",
+        "crystalliser",
+        "Crystalliser",
+        "Freezes out the main species, very pure. Needs a stream over 60% rich; recycle its liquid.",
+        _crystalliser((0.95, 0.97, 0.985), (90, 130, 180)),
+    ),
+    Archetype(
+        "membrane.standard",
+        "membrane",
+        "Membrane",
+        "Small molecules pass, large ones don't. Close it for purity.",
+        _membrane((0.30, 0.22, 0.15), (0.06, 0.04, 0.02), (140, 200, 280)),
     ),
     # splitters and mixers
     Archetype("splitter.standard", "splitter", "Splitter", "Splits a stream two ways in 5% steps."),
@@ -261,6 +312,8 @@ _KIND_OF = {
     Tank: "tank",
     Reactor: "reactor",
     Decanter: "decanter",
+    Crystalliser: "crystalliser",
+    Membrane: "membrane",
     Separator: "column",
     Splitter: "splitter",
     Mixer: "mixer",
@@ -280,9 +333,13 @@ def archetype_of(eq: Equipment) -> Archetype:
     )
 
 
-def sold(kind: str | None = None) -> list[Archetype]:
-    """Archetypes the store can stock (standard ones are only dealt)."""
-    return [a for a in CATALOG if a.build and (kind is None or a.kind == kind)]
+def sold(kind: str | None = None, rarity: str = RARITIES[-1]) -> list[Archetype]:
+    """Archetypes the store can stock at `rarity` (standard ones are only dealt)."""
+    return [
+        a
+        for a in CATALOG
+        if a.build and (kind is None or a.kind == kind) and tier(a.min_rarity) <= tier(rarity)
+    ]
 
 
 def make(

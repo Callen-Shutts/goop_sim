@@ -3,7 +3,7 @@ order after them, a late raw material X, waste W); every run rolls its own react
 
 import math
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from goop_sim.sim.stream import Stream
 
@@ -11,16 +11,31 @@ LETTERS = "ABCDEFGH"  # raw species first, then each new product in the order it
 WASTE = "W"
 LATE_RAW = "X"  # a raw material a later reaction brings in, with its own inlet
 CHAIN_LENGTH = 4
-TWO_FEED_CHANCE = 0.4
-LATE_RAW_CHANCE = 0.5  # a run has one reaction (contract 2-4) that needs a new raw material
+TWO_FEED_CHANCE = 0.75
+LATE_RAW_STEPS = [
+    1,
+    1,
+    2,
+    2,
+    3,
+]  # every run has one later reaction (contract 2-4) that needs a new raw material
 COEFFICIENTS = [1, 1, 2, 2, 3]
-SECOND_REACTANT_CHANCE = 0.65
+BYPRODUCT_CHANCE = 0.45  # a later reaction also makes a by-product; every run has at least one
 
 
 @dataclass(eq=False)
 class Reaction:
     reactants: dict[str, float]
     products: dict[str, float]
+
+    @property
+    def product(self) -> str:
+        """What the reaction is run for (any other product is a by-product)."""
+        return next(iter(self.products))
+
+    @property
+    def byproducts(self) -> list[str]:
+        return list(self.products)[1:]
 
     @property
     def label(self) -> str:
@@ -40,11 +55,16 @@ class Reaction:
             stream[s] = stream.get(s, 0.0) + extent * c
 
 
-def conserving(reactants: dict[str, float], product: str) -> Reaction:
+def conserving(reactants: dict[str, float], product: str, byproduct: str | None = None) -> Reaction:
     """A reaction that keeps volume: streams are gallons per species (all liquids the same
     density), so the product coefficient is the sum of the reactants' (2A + 3C -> 5D). Without
-    this a plant destroyed most of its feed and never closed its mass balance."""
-    return Reaction(dict(reactants), {product: sum(reactants.values())})
+    this a plant destroyed most of its feed and never closed its mass balance. A `byproduct`
+    takes one part of it (2A + B -> 2C + D), at most a third."""
+    total = sum(reactants.values())
+    if byproduct is None:
+        return Reaction(dict(reactants), {product: total})
+    scale = math.ceil(3 / total)  # A + B -> C + D would lose half of it: 2A + 2B -> 3C + D
+    return Reaction({s: scale * c for s, c in reactants.items()}, {product: scale * total - 1, byproduct: 1})
 
 
 def parse(spec: str) -> Reaction:
@@ -73,6 +93,13 @@ FIRST_PRODUCT_MIN_ALPHA = 1.5  # contract 1's product is never right next to a h
 AQUEOUS_CHANCE = 0.3
 WASTE_AQUEOUS_CHANCE = 0.6
 
+# Traits: what makes a product awkward for a distillation column, so it needs another answer.
+TRAIT_CHANCE = 0.55  # each product after the first; every run has at least one
+BOILS_TOGETHER_LIMIT = 0.85  # the purest a column gets a product against the partner it boils with
+HEAT_LOSS = 0.12  # share of a heat-sensitive species each pass through a column turns into waste
+SMALL, MEDIUM, LARGE = 0, 1, 2  # molecule sizes, which is what a membrane sorts by
+SIZE_NAMES = ("SMALL", "MEDIUM", "LARGE")
+
 
 @dataclass(eq=False)
 class Properties:
@@ -80,11 +107,53 @@ class Properties:
 
     `ladder` is the boiling order, lightest first; `alpha[i]` is the relative volatility between
     `ladder[i]` and `ladder[i + 1]` (> 1; near 1 = hard to split by distillation). `phase` says
-    which liquid phase each species goes to in a decanter (aqueous or organic)."""
+    which liquid phase each species goes to in a decanter (aqueous or organic).
+
+    `size` is each species' molecule size, which a membrane sorts by. Two traits stop columns from
+    being the answer to everything: `boils_with` maps a product to the partner a column can't boil
+    it away from past BOILS_TOGETHER_LIMIT, and each pass through a column turns HEAT_LOSS of every
+    `heat_sensitive` species into `waste`."""
 
     ladder: list[str]
     alpha: list[float]
     phase: dict[str, str]
+    size: dict[str, int] = field(default_factory=dict)
+    boils_with: dict[str, str] = field(default_factory=dict)
+    heat_sensitive: list[str] = field(default_factory=list)
+    waste: str = WASTE
+
+    def __setstate__(self, state: dict) -> None:
+        """Runs saved before traits and sizes existed simply have none."""
+        self.__dict__.update({"size": {}, "boils_with": {}, "heat_sensitive": [], "waste": WASTE, **state})
+
+    def trait(self, species: str) -> str:
+        """The species' trait in plain words, or ''."""
+        if species in self.boils_with:
+            return f"BOILS WITH {self.boils_with[species]}"
+        return "HEAT-SENSITIVE" if species in self.heat_sensitive else ""
+
+    def cook(self, stream: Stream) -> Stream:
+        """What a column's heat does to `stream` before it separates."""
+        hurt = [s for s in self.heat_sensitive if stream.get(s, 0.0) > 0]
+        if not hurt:
+            return stream
+        out = stream.copy()
+        for s in hurt:
+            lost = HEAT_LOSS * out[s]
+            out[s] -= lost
+            out[self.waste] = out.get(self.waste, 0.0) + lost
+        return out
+
+    def carry_over(self, fed: Stream, top: Stream, bottom: Stream) -> None:
+        """Move each product's boiling partner back into the product's side of a column until the
+        product is no purer against it than BOILS_TOGETHER_LIMIT (or all of the partner is there)."""
+        for product, partner in self.boils_with.items():
+            if fed.get(product, 0.0) <= 0 or fed.get(partner, 0.0) <= 0:
+                continue
+            side, other = (top, bottom) if top[product] >= bottom[product] else (bottom, top)
+            tied = min(fed[partner], side[product] * (1 / BOILS_TOGETHER_LIMIT - 1))
+            if side[partner] < tied:
+                side[partner], other[partner] = tied, fed[partner] - tied
 
     def volatility(self) -> dict[str, float]:
         """ln relative volatility of each species against the heaviest (which is 0)."""
@@ -138,12 +207,13 @@ class Chemistry:
         """Raw species, then each chain product in order. Excludes waste."""
         out = list(self.raws)
         for reaction in self.chain:
-            out += [s for s in reaction.products if s not in out]
+            if reaction.product not in out:
+                out.append(reaction.product)
         return out
 
     @property
     def products(self) -> list[str]:
-        return [next(iter(r.products)) for r in self.chain]
+        return [r.product for r in self.chain]
 
     def raws_at(self, level: int) -> list[str]:
         """Raw materials a contract at `level` is supplied with (every one introduced so far)."""
@@ -167,7 +237,7 @@ class Chemistry:
         if species in self.raws or species in leaves:
             return {species: 1.0}
         for reaction in self.chain:
-            if species in reaction.products:
+            if species == reaction.product:
                 made = reaction.products[species]
                 out: dict[str, float] = {}
                 for s, c in reaction.reactants.items():
@@ -185,48 +255,46 @@ class Chemistry:
 def generate_chemistry(rng: random.Random) -> Chemistry:
     """A run's chemistry. The chain is fixed for the whole run and unlocks one reaction per level.
 
-    Reaction 1 makes the first product from the raw materials (from both when there are two, so
-    nothing supplied is inert). Every later reaction uses at least one product the plant already
-    makes (any earlier one, newer ones likelier), maybe with one more species it has, so each
-    level builds on the plant from before. With LATE_RAW_CHANCE one later reaction needs a new
-    raw material, X, supplied through its own inlet from that contract on. Stoichiometric
-    coefficients are random (1-3).
+    Reaction 1 makes the first product from the raw materials: from both when there are two (so
+    nothing supplied is inert), or by cracking the only one into product and waste. Every later
+    reaction joins two streams, never just turns one product into the next:
+      * one of them brings in a new raw material, X, through its own inlet from that contract on;
+      * the others join two products the plant makes whenever there are two, so branches of the
+        plant come back together (contract 2, with one product, adds a raw material instead).
+    At least one later reaction also gives off a by-product: a species the plant already handles
+    (a raw material or earlier product worth recycling) or waste. Coefficients are random (1-3).
     """
     initial = ["A", "B"] if rng.random() < TWO_FEED_CHANCE else ["A"]
     raws = dict.fromkeys(initial, 1)
     products = list(LETTERS[len(initial) : len(initial) + CHAIN_LENGTH])
-    late = rng.randint(1, CHAIN_LENGTH - 1) if rng.random() < LATE_RAW_CHANCE else None
+    late = rng.choice(LATE_RAW_STEPS)
+    releases = [i for i in range(1, CHAIN_LENGTH) if rng.random() < BYPRODUCT_CHANCE] or [
+        rng.randrange(1, CHAIN_LENGTH)
+    ]
 
-    known = list(initial)
     made: list[str] = []
     chain: list[Reaction] = []
     for i, product in enumerate(products):
         for _try in range(20):
             if not made:
-                if len(initial) == 2:
-                    # Both raws must react: a raw material nothing uses would ride inert into the
-                    # first product, and no starting column or store guarantee accounts for it.
-                    reactants = {"A": rng.choice(COEFFICIENTS), "B": rng.choice(COEFFICIENTS)}
-                else:
-                    reactants = {"A": rng.choice([1, 2, 2, 3])}
+                reactants = {s: rng.choice(COEFFICIENTS) for s in initial}
             else:
                 anchor = rng.choices(made, weights=range(1, len(made) + 1))[0]
-                reactants = {anchor: rng.choice(COEFFICIENTS)}
-                if i == late:
-                    reactants[LATE_RAW] = rng.choice(COEFFICIENTS)
-                elif rng.random() < SECOND_REACTANT_CHANCE:
-                    reactants[rng.choice([s for s in known if s != anchor])] = rng.choice(COEFFICIENTS)
+                others = [s for s in made if s != anchor] or initial
+                partner = LATE_RAW if i == late else rng.choice(others)
+                reactants = {anchor: rng.choice(COEFFICIENTS), partner: rng.choice(COEFFICIENTS)}
             if all(set(reactants) != set(r.reactants) for r in chain):
                 break  # each reaction uses a different set of species
-        g = (
-            math.gcd(*reactants.values()) if len(reactants) > 1 else 1
-        )  # 2A + 2B -> 2C as A + B -> 2C; 2C -> 2D stays
+        g = math.gcd(*reactants.values())
         reactants = {sp: c // g for sp, c in sorted(reactants.items())}
-        chain.append(conserving(reactants, product))
+        byproduct = None
+        if len(reactants) == 1:
+            byproduct = WASTE
+        elif i in releases:
+            byproduct = rng.choice([s for s in [*raws, *made] if s not in reactants] + [WASTE])
+        chain.append(conserving(reactants, product, byproduct))
         if i == late:
             raws[LATE_RAW] = i + 1  # contract i + 1 makes this reaction's product
-            known.append(LATE_RAW)
-        known.append(product)
         made.append(product)
     chem = Chemistry(chain, raws, WASTE)
     chem.props = generate_properties(rng, chem)
@@ -241,7 +309,8 @@ def generate_properties(rng: random.Random, chem: Chemistry) -> Properties:
     column can always make it. With CLOSE_PAIR_CHANCE, a later product gets a close-boiling
     partner ("always together"), always one the plant has another way around: one of its own
     reactants (react it away: excess co-reactant, high conversion) or a species in the other
-    phase (decant it).
+    phase (decant it). Then every species gets a molecule size and some later products a trait
+    (roll_traits).
     """
     species = chem.all_species
     phase = {
@@ -273,7 +342,28 @@ def generate_properties(rng: random.Random, chem: Chemistry) -> Properties:
             alpha[i] = CLOSE_ALPHA
         elif first in pair:
             alpha[i] = max(alpha[i], FIRST_PRODUCT_MIN_ALPHA)
-    return Properties(ladder, alpha, phase)
+    sizes = [(SMALL, MEDIUM, LARGE)[i % 3] for i in range(len(species))]  # some of each, always
+    rng.shuffle(sizes)
+    size = dict(zip(species, sizes))
+    props = Properties(ladder, alpha, phase, size, waste=chem.waste)
+    roll_traits(rng, chem, props, close or set())
+    return props
+
+
+def roll_traits(rng: random.Random, chem: Chemistry, props: Properties, close: set[str]) -> None:
+    """Give some of the later products (at least one) a trait. Never contract 1's, which has only
+    the dealt column to work with, and never two on one product. A product that already has a
+    close-boiling partner isn't given another one. The partner is one of the product's own
+    reactants, so running the other reactant in excess is one more way around it."""
+    later = chem.chain[1:]
+    if not later:
+        return
+    marked = [r for r in later if rng.random() < TRAIT_CHANCE] or [rng.choice(later)]
+    for reaction in marked:
+        if reaction.product not in close and rng.random() < 0.6:
+            props.boils_with[reaction.product] = rng.choice(sorted(reaction.reactants))
+        else:
+            props.heat_sensitive.append(reaction.product)
 
 
 def side_reaction_for(rng: random.Random, main: Reaction, waste: str) -> Reaction:

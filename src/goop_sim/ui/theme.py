@@ -18,6 +18,7 @@ VESSEL_LIGHT = (205, 210, 215)
 VESSEL_DARK = (70, 76, 84)
 OUTLINE = (20, 24, 28)
 GLASS = (10, 16, 22)
+ICE = (90, 190, 230)  # crystals, and a membrane's sieve
 
 PIPE_WALL = (70, 82, 92)
 PIPE_EMPTY = (22, 28, 34)
@@ -60,6 +61,7 @@ PALETTE = [
     (225, 70, 255),  # magenta
     (40, 225, 225),  # cyan
     (245, 225, 60),  # yellow
+    (240, 240, 245),  # white (runs have up to seven species besides the waste)
 ]
 WASTE_COLOR = (140, 110, 80)  # brown
 SPECIES: dict[str, tuple[int, int, int]] = {}  # current run's species -> color, in display order

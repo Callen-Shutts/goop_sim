@@ -10,11 +10,15 @@ from goop_sim.run import saves
 from goop_sim.run.history import History
 from goop_sim.run.state import RunState
 from goop_sim.scenes.base import Scene
+from goop_sim.sim.chemistry import SIZE_NAMES
 from goop_sim.sim.equipment import (
+    OPENINGS,
     REFLUX_MAX,
     REFLUX_MIN,
     REFLUX_STEP,
+    Crystalliser,
     Decanter,
+    Membrane,
     Outlet,
     Pump,
     Separator,
@@ -40,7 +44,7 @@ CLICK_SLOP = 4
 SIM_SPEED = 60.0  # simulated seconds per real second at 1x
 SPEEDS = (1, 4, 16)
 MAX_SUBSTEP = 2.0  # simulated seconds per Network.step
-IDLE_END = 1.5  # real seconds with no flow and no feed before "out of feed"
+IDLE_END = 1.5  # real seconds with no flow, no feed and empty tanks before "out of feed"
 DRY_END = 6.0  # real seconds with a raw feed empty and no on-spec product arriving before "out of feed"
 INLET_GAP = 90  # vertical spacing of the inlets down the left edge
 ZOOMS = (0.4, 0.5, 0.67, 0.8, 1.0, 1.25, 1.5, 2.0)
@@ -104,6 +108,8 @@ class PlayScene(Scene):
     as soon as enough on-spec product has arrived; running dry offers a restart.
     """
 
+    mood = "plant"
+
     def __init__(self, game, run: RunState):
         super().__init__(game)
         self.run = run
@@ -132,6 +138,8 @@ class PlayScene(Scene):
         self.pan = None  # {"start", "cam", "moved"} while dragging the view
         self.sell_mode = False  # parts row SELL toggle: clicking an inventory card sells it
         self.toast = ("", True, 0.0)  # (message, ok, time left) shown over the inventory
+        self.guide = None  # the tutorial's step-by-step guidance (scenes/tutorial.Guide), drawn on top
+        self.key_rects: dict[str, pygame.Rect] = {}  # softkey name -> rect, from the last draw
         self.grid = self._make_grid()
         self._view = None
         self.place_fixtures()
@@ -362,7 +370,9 @@ class PlayScene(Scene):
 
     def scene_record(self) -> dict | None:
         """What a save keeps of this screen. Once the contract is paid the run belongs to the
-        store (loading must not pay it again); a run that is over isn't saved."""
+        store (loading must not pay it again); a run that is over isn't saved, nor is the tutorial."""
+        if self.run.tutorial:
+            return None
         if self.result:
             if self.result["kind"] in ("met", "bonus_failed"):
                 return {"scene": "store"}
@@ -432,7 +442,7 @@ class PlayScene(Scene):
             self.selected = None
         self.scroll = min(self.scroll, self.max_scroll())
 
-    LADDER_ROOM = 44  # the volatility ladder under the reactions
+    LADDER_ROOM = 58  # the volatility ladder and molecule sizes under the reactions
 
     def legend_rect(self) -> pygame.Rect:
         height = 48 + 18 * len(self.run.chem.known(self.run.level))
@@ -463,11 +473,15 @@ class PlayScene(Scene):
         if eq is None:
             self.say(f"Need ${part.price} for a {part.title.lower()}.", ok=False)
             return
+        self.history.bought(eq)
         self.sell_mode = False
         self.scroll = self.max_scroll()  # show the new card
         self.say(f"Bought {eq.name} {part.title.lower()} for ${part.price}.")
 
     def toggle_sell(self) -> None:
+        if self.run.tutorial:
+            self.say("No selling in the tutorial: you need every card.", ok=False)
+            return
         self.sell_mode = not self.sell_mode
         if self.sell_mode:
             self.say("Sell mode: click an inventory card to sell it for 50%.")
@@ -475,6 +489,7 @@ class PlayScene(Scene):
     def sell(self, eq) -> None:
         price = self.run.sell_price(eq)
         if self.run.sell(eq):
+            self.history.sold(eq)
             self.say(f"Sold {eq.name} for ${price:,}.")
             self.scroll = min(self.scroll, self.max_scroll())
             if not self.run.inventory:
@@ -486,12 +501,15 @@ class PlayScene(Scene):
 
     def show_result(self, kind):
         run, c = self.run, self.run.contract
+        if kind == "met" and run.tutorial:
+            self.show_tutorial_done()
+            return
         if kind == "met":
             if run.in_bonus:
                 pay = run.complete_bonus()
                 title, button = "BONUS CONTRACT COMPLETE", "BACK TO STORE"
             else:
-                pay = run.complete_contract()
+                pay = run.complete_contract(wait=False)  # stocked while you read the payout
                 title, button = f"CONTRACT {run.level} COMPLETE", "GO TO STORE"
             lines = [
                 "BASE PAY".ljust(32) + f"${pay.base:>7,.0f}",
@@ -520,7 +538,10 @@ class PlayScene(Scene):
         ]
         if empty:
             lines.append(f"RAN DRY: {', '.join(empty)}")
-        if run.restarts_left > 0:
+        if run.tutorial:
+            title, button = "OUT OF FEED", "TRY AGAIN"
+            lines.append("Check the pipes and the column, then try again: the feed is restocked.")
+        elif run.restarts_left > 0:
             title, button = "OUT OF FEED", f"RESTART CONTRACT ({run.restarts_left} LEFT)"
             lines.append("Restart restocks feed and empties the plant.")
         elif run.in_bonus:
@@ -538,8 +559,42 @@ class PlayScene(Scene):
             self.result["alt"] = "MAIN MENU"
         self.running = False
 
+    def show_tutorial_done(self):
+        """The tutorial contract is met: what it pays, then on to the tutorial's store."""
+        run = self.run
+        pay = run.preview_payout()
+        lines = [
+            f"DELIVERED {run.contract.orders[0].summary}",
+            "BASE PAY".ljust(32) + f"${pay.base:>7,.0f}",
+            f"PURITY BONUS ({pay.avg_purity:.1%} avg)".ljust(32) + f"+${pay.purity_bonus:>6,.0f}",
+            "OFF-SPEC, SPILL, STEAM".ljust(32)
+            + f"-${pay.offspec_fee + pay.spill_fee + pay.steam_fee:>6,.0f}",
+            "PAID".ljust(32) + f"${pay.total:>7,}",
+            "",
+            "Next: the store, where your pay buys equipment.",
+        ]
+        self.result = {
+            "kind": "tutorial_done",
+            "title": "CONTRACT COMPLETE",
+            "lines": lines,
+            "button": "GO TO STORE",
+            "alt": "MAIN MENU",
+        }
+        self.running = False
+
     def on_continue(self):
-        if self.result["kind"] in ("met", "bonus_failed"):
+        if self.result["kind"] == "tutorial_done":
+            from goop_sim.run.tutorial import tutorial_store
+            from goop_sim.scenes.store import StoreScene
+            from goop_sim.scenes.tutorial import Guide
+
+            tutorial_store(self.run)
+            scene = StoreScene(self.game, self.run)
+            scene.guide = Guide(scene)
+            self.game.change_scene(scene)
+        elif self.run.dealing:
+            self.result["leaving"] = True  # the store opens by itself once it is stocked
+        elif self.result["kind"] in ("met", "bonus_failed"):
             from goop_sim.scenes.store import StoreScene
 
             self.game.change_scene(StoreScene(self.game, self.run))
@@ -556,6 +611,8 @@ class PlayScene(Scene):
     # -- input -------------------------------------------------------------
 
     def handle_event(self, event):  # noqa: C901 - complexity debt, see CONTRIBUTING.md
+        if self.guide is not None and not self.result and self.guide.handle_event(event):
+            return
         if event.type == pygame.MOUSEMOTION:
             self.mouse = event.pos
             self.on_motion(event.pos)
@@ -757,6 +814,11 @@ class PlayScene(Scene):
         text, ok, left = self.toast
         if left > 0:
             self.toast = (text, ok, left - dt)
+        if self.guide is not None:
+            self.guide.update(dt)
+        if self.result and self.result.get("leaving") and not self.run.dealing:
+            self.on_continue()
+            return
         if self.result or not self.running:
             return
         sim_dt = dt * SIM_SPEED * self.speed
@@ -771,10 +833,17 @@ class PlayScene(Scene):
                 return
         self.idle = 0.0 if moved > 1e-6 else self.idle + dt
         # With one raw feed empty the others can keep a pump busy forever (B pumped to WASTE),
-        # so also give up once no on-spec product has arrived for a while.
-        self.starved = 0.0 if self._accepted() > accepted + 1e-6 else self.starved + dt
-        if self.run.feed_empty and (self.idle >= IDLE_END or self.starved >= DRY_END):
+        # so also give up once no on-spec product has arrived for a while. The wait starts when
+        # the feed runs dry: a start-up or a batch in a tank before that doesn't count.
+        dry = self.run.feed_empty
+        self.starved = self.starved + dt if dry and self._accepted() <= accepted + 1e-6 else 0.0
+        # An idle plant with liquid still in a tank gets the longer wait: time to open its pump.
+        idle = self.idle >= IDLE_END and not self._tanks_hold_liquid()
+        if dry and (idle or self.starved >= DRY_END):
             self.show_result("dry")
+
+    def _tanks_hold_liquid(self) -> bool:
+        return any(isinstance(eq, Tank) and eq.volume_gal >= 1.0 for eq in self.net.equipment)
 
     def _accepted(self) -> float:
         return sum(o.accepted.total() for o in self.run.products)
@@ -811,6 +880,8 @@ class PlayScene(Scene):
         if d and d["moved"] and d["from_inventory"] and not self.in_canvas(d["pos"]):
             widgets.draw_equipment(surface, self.font, d["eq"], pos=d["pos"], ports=False)
 
+        if self.guide is not None and not self.result:
+            self.guide.draw(surface)
         if self.result:
             self.draw_result(surface)
         elif not self.drag and not self.slider and not self.pan:
@@ -915,13 +986,13 @@ class PlayScene(Scene):
         run, c = self.run, self.run.contract
         pygame.draw.rect(surface, theme.PANEL, (0, 0, W, CANVAS_TOP))
         pygame.draw.line(surface, theme.PANEL_EDGE, (0, CANVAS_TOP - 1), (W, CANVAS_TOP - 1))
-        label = "BONUS" if run.in_bonus else f"CONTRACT {run.level}"
+        label = "TUTORIAL" if run.tutorial else "BONUS" if run.in_bonus else f"CONTRACT {run.level}"
         widgets.draw_text(
             surface,
             self.mid,
             (14, CANVAS_TOP // 2),
             label,
-            theme.WARN if run.in_bonus else theme.TAG_TEXT,
+            theme.WARN if run.in_bonus or run.tutorial else theme.TAG_TEXT,
             "midleft",
         )
         # One block per order: product and purity spec, progress bar, gallons on-spec so far.
@@ -1058,7 +1129,7 @@ class PlayScene(Scene):
 
     def draw_faceplate(self, surface):
         rect, eq = FACEPLATE, self.selected
-        widgets.draw_frame(surface, self.font, rect, f"FACEPLATE  {eq.name}" if eq else "FACEPLATE")
+        widgets.draw_frame(surface, self.font, rect, f"FACEPLATE {eq.name}" if eq else "FACEPLATE")
         x, y, w = rect.x + 10, rect.y + 28, rect.width - 20
         if eq is not None and not eq.fixed:
             # small "return to inventory" key in the title strip
@@ -1071,8 +1142,8 @@ class PlayScene(Scene):
                     "Click a unit to inspect",
                     "and tune it here.",
                     "",
-                    "Wheel over a pump, splitter,",
-                    "tank or column to adjust it.",
+                    "Wheel to adjust a pump, splitter,",
+                    "tank, column or membrane.",
                 ]
             ):
                 widgets.draw_text(surface, self.font, (x, y + 4 + i * 18), line, theme.MUTED, "topleft")
@@ -1143,23 +1214,8 @@ class PlayScene(Scene):
                 eq,
                 "STEP 5%",
             )
-        elif isinstance(eq, Decanter):
-            props = eq.props
-            org = " ".join(sp for sp in props.ladder if props.phase[sp] == "org") if props else "-"
-            aq = " ".join(sp for sp in props.ladder if props.phase[sp] == "aq") if props else "-"
-            lines = [
-                ("SPLITS BY PHASE, NO STEAM", theme.TAG_TEXT),
-                (f"TOP  (ORGANIC): {org or '-'}", theme.TEXT),
-                (f"BTM  (AQUEOUS): {aq or '-'}", theme.TEXT),
-                (f"{eq.leak:.0%} OF EACH GOES THE WRONG WAY", theme.MUTED),
-                (f"CAPACITY {eq.capacity_gpm:.0f} GPM", theme.MUTED),
-                ("", theme.MUTED),
-                ("Only helps where phases differ.", theme.MUTED),
-            ]
-            for i, (line, color) in enumerate(lines):
-                widgets.draw_text(surface, self.font, (x, y + 4 + i * 18), line, color, "topleft")
-        elif isinstance(eq, Separator) and eq.distills:
-            self.draw_column_controls(surface, eq, x, y, w)
+        elif isinstance(eq, Separator):
+            self.draw_separator_controls(surface, eq, x, y, w)
         elif isinstance(eq, Splitter):
             widgets.draw_text(
                 surface, self.font, (x, y + 6), "Share of flow to TOP outlet", theme.MUTED, "topleft"
@@ -1178,6 +1234,59 @@ class PlayScene(Scene):
         else:
             for i, line in enumerate(widgets.details(eq)[1:9]):
                 widgets.draw_text(surface, self.font, (x, y + i * 18), line, theme.TEXT, "topleft")
+
+    def draw_separator_controls(self, surface, eq, x, y, w):
+        """What each kind of separator lets you set, or how it works if there is nothing to set."""
+        if isinstance(eq, Membrane):
+            self.draw_membrane_controls(surface, eq, x, y, w)
+            return
+        if eq.distills:
+            self.draw_column_controls(surface, eq, x, y, w)
+            return
+        if isinstance(eq, Crystalliser):
+            lines = [(line, theme.TEXT) for line in widgets.crystalliser_lines(eq)]
+            lines[0] = (lines[0][0], theme.TAG_TEXT)
+            lines.append((f"CAPACITY {eq.capacity_gpm:.0f} GPM", theme.MUTED))
+            lines.append(("Weak feed freezes nothing", theme.MUTED))
+        elif isinstance(eq, Decanter):
+            props = eq.props
+            org = " ".join(sp for sp in props.ladder if props.phase[sp] == "org") if props else "-"
+            aq = " ".join(sp for sp in props.ladder if props.phase[sp] == "aq") if props else "-"
+            lines = [
+                ("SPLITS BY PHASE, NO STEAM", theme.TAG_TEXT),
+                (f"TOP  (ORGANIC): {org or '-'}", theme.TEXT),
+                (f"BTM  (AQUEOUS): {aq or '-'}", theme.TEXT),
+                (f"{eq.leak:.0%} OF EACH GOES THE WRONG WAY", theme.MUTED),
+                (f"CAPACITY {eq.capacity_gpm:.0f} GPM", theme.MUTED),
+                ("", theme.MUTED),
+                ("Only helps where phases differ.", theme.MUTED),
+            ]
+        else:
+            lines = [(line, theme.TEXT) for line in widgets.details(eq)[1:9]]
+        for i, (line, color) in enumerate(lines):
+            text = widgets.fit_text(self.font, line, w)
+            widgets.draw_text(surface, self.font, (x, y + 4 + i * 18), text, color, "topleft")
+
+    def draw_membrane_controls(self, surface, eq, x, y, w):
+        """What share of each size passes now, and the OPENING slider that sets it."""
+        props = eq.props
+        for size, name in enumerate(SIZE_NAMES):
+            some = [sp for sp in eq.top if props.size.get(sp) == size]
+            share = f"{eq.top[some[0]]:4.0%}" if some else "  - "
+            line = widgets.fit_text(self.font, f"{name[0]} {share}  {' '.join(some)}", w)
+            widgets.draw_text(surface, self.font, (x, y + size * 16), line, theme.TEXT, "topleft")
+        last = len(OPENINGS) - 1
+        self._slider(
+            surface,
+            y + 56,
+            f"OPENING {widgets.opening_text(eq)}",
+            eq.opening / last,
+            "PURER",
+            "MORE",
+            lambda f, m=eq: m.set_opening(round(f * last)),
+            eq,
+            f"CAP {eq.capacity_gpm:.0f} GPM",
+        )
 
     def draw_column_controls(self, surface, eq, x, y, w):
         """CUT: which neighbours of the volatility ladder the column splits between (arrow keys,
@@ -1248,30 +1357,34 @@ class PlayScene(Scene):
         pygame.draw.rect(surface, theme.PANEL, (0, top, W, H - top))
         pygame.draw.line(surface, theme.PANEL_EDGE, (0, top), (W, top))
         x = 8
+        restart = "RESTART" if self.run.tutorial else f"RESTART ({self.run.restarts_left})"
         keys = [
-            ("MENU [ESC]", self.game.open_menu, theme.KEY, 96),
+            ("menu", "MENU [ESC]", self.game.open_menu, theme.KEY, 96),
             (
+                "run",
                 "PAUSE  [SPACE]" if self.running else "RUN  [SPACE]",
                 self.toggle_run,
                 theme.KEY_ACTIVE if self.running else theme.KEY,
                 160,
             ),
-            (f"SPEED {self.speed}x  [F]", self.cycle_speed, theme.KEY, 130),
+            ("speed", f"SPEED {self.speed}x  [F]", self.cycle_speed, theme.KEY, 130),
             (
-                f"RESTART ({self.run.restarts_left})",
+                "restart",
+                restart,
                 self.restart,
                 theme.KEY if self.run.restarts_left else theme.KEY_DISABLED,
                 140,
             ),
-            ("UNDO ^Z", self.undo, theme.KEY if self.history.undo_stack else theme.KEY_DISABLED, 80),
-            ("REDO ^Y", self.redo, theme.KEY if self.history.redo_stack else theme.KEY_DISABLED, 80),
-            ("TIDY  [T]", self.tidy_up, theme.KEY, 90),
-            ("FIT  [H]", lambda: self.fit_view(max_zoom=1.0), theme.KEY, 80),
+            ("undo", "UNDO ^Z", self.undo, theme.KEY if self.history.undo_stack else theme.KEY_DISABLED, 80),
+            ("redo", "REDO ^Y", self.redo, theme.KEY if self.history.redo_stack else theme.KEY_DISABLED, 80),
+            ("tidy", "TIDY  [T]", self.tidy_up, theme.KEY, 90),
+            ("fit", "FIT  [H]", lambda: self.fit_view(max_zoom=1.0), theme.KEY, 80),
         ]
-        for label, action, fill, width in keys:
+        for name, label, action, fill, width in keys:
             rect = pygame.Rect(x, top + 6, width, H - top - 12)
             widgets.draw_button(surface, self.font, rect, label, fill)
             self.controls.append((rect, lambda _p, a=action: a(), None))
+            self.key_rects[name] = rect
             x += width + 8
         state = "RUNNING" if self.running else "PAUSED"
         img = widgets.draw_text(
@@ -1291,6 +1404,10 @@ class PlayScene(Scene):
             widgets.draw_text(
                 surface, self.font, (rect.x + 10, rect.y + 26 + i * 18), reaction.label, theme.TEXT, "topleft"
             )
+            note = widgets.trait_note(self.run.chem.props, reaction.product)
+            widgets.draw_text(
+                surface, self.font, (rect.right - 10, rect.y + 26 + i * 18), note, theme.WARN, "topright"
+            )
         bottom = rect.bottom - (self.LADDER_ROOM if self.run.chem.props is not None else 0)
         x = rect.x + 10
         for species, color in theme.SPECIES.items():
@@ -1306,13 +1423,14 @@ class PlayScene(Scene):
 
     def draw_ladder(self, surface, area: pygame.Rect):
         """The run's boiling order, lightest left: species chips with the relative volatility
-        between neighbours (green easy, amber hard, red: always together), aqueous species ringed."""
+        between neighbours (green easy, amber hard, red: always together), aqueous species ringed,
+        and each species' molecule size below it."""
         props = self.run.chem.props
         widgets.draw_text(
             surface,
             self.font,
             (area.x, area.y + 2),
-            "VOLATILITY  LIGHT > HEAVY   O = AQUEOUS",
+            "LIGHT > HEAVY   O AQUEOUS" + ("   S/M/L MOLECULE SIZE" if props.size else ""),
             theme.MUTED,
             "topleft",
         )
@@ -1325,6 +1443,9 @@ class PlayScene(Scene):
             widgets.draw_text(surface, self.font, chip.center, species, theme.BACKGROUND)
             if props.phase.get(species) == "aq":
                 pygame.draw.circle(surface, theme.TEXT, chip.center, 12, 1)
+            if species in props.size:
+                size = SIZE_NAMES[props.size[species]][0]
+                widgets.draw_text(surface, self.font, (chip.centerx, y + 20), size, theme.MUTED)
             x = chip.right
             if i < len(props.alpha):
                 a = props.alpha[i]
@@ -1337,7 +1458,7 @@ class PlayScene(Scene):
         shade.fill(theme.OVERLAY_SHADE)
         surface.blit(shade, (0, 0))
         box = self.result_rect()
-        good = self.result["kind"] == "met"
+        good = self.result["kind"] in ("met", "tutorial_done")
         pygame.draw.rect(surface, theme.PANEL, box)
         pygame.draw.rect(surface, theme.OK if good else theme.ALARM, box, 2)
         widgets.draw_text(
@@ -1355,7 +1476,7 @@ class PlayScene(Scene):
             surface,
             self.mid,
             self.continue_rect(),
-            self.result["button"],
+            "STOCKING THE STORE..." if self.run.dealing else self.result["button"],
             theme.KEY_ACTIVE if good else theme.KEY,
         )
         if self.result.get("alt"):

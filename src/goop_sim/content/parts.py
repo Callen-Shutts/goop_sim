@@ -22,7 +22,7 @@ def _flash_drum(namer, chem=None):
     return Separator(namer("C"), props=props, stages=FLASH_STAGES, rated_gpm=600, trait="column.flash")
 
 
-FLASH_STAGES = 3
+FLASH_STAGES = 2
 
 PARTS = [
     Part(
@@ -53,6 +53,6 @@ PARTS = [
         120,
         lambda n, chem=None: Tank(n("TK"), capacity_gal=2000, trait="tank.standard"),
     ),
-    Part("flash", "Flash drum", "3 stages, 600 GPM. Rough cuts of easy splits only.", 180, _flash_drum),
+    Part("flash", "Flash drum", "2 stages, 600 GPM. Rough cuts of easy splits only.", 180, _flash_drum),
 ]
 PART = {p.key: p for p in PARTS}

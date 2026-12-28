@@ -1,6 +1,10 @@
 """The level solver (content/solver.py): its pieces, on small hand-made plants."""
 
+import os
 import random
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -125,7 +129,8 @@ def test_built_plant_matches_the_plan_and_meets_the_contract():
     # the built plant's steady state agrees with the design
     plan, built, _need = solver.prepare(hand, chem, c)
     flows, _loads = solver._steady(built)
-    assert flows[0].fraction(chem.target(1)) == pytest.approx(plan.purities[0], abs=0.03)
+    # (plan.purities are the worst with the mixing ratio a splitter step off, so it can do better)
+    assert plan.purities[0] - 0.02 <= flows[0].fraction(chem.target(1)) <= plan.purities[0] + 0.08
 
 
 def test_fine_split_reaches_small_fractions_with_5_percent_splitters():
@@ -179,3 +184,30 @@ def test_measure_feed_can_be_cancelled():
     stop = threading.Event()
     stop.set()
     assert solver.measure_feed(hand, chem, c, 60_000, cancel=stop) is None
+
+
+def test_a_reactor_settles_the_same_in_every_launch():
+    """Python shuffles set order per process. In the reactor balance that changed the last digit,
+    and with it which of two near-tied designs the solver picked."""
+    code = (
+        "from goop_sim.sim.chemistry import parse\n"
+        "from goop_sim.sim.equipment import Reactor\n"
+        "from goop_sim.sim.stream import Stream\n"
+        "side = dict(side=parse('A>W'), side_conversion=0.13)\n"
+        "for i in range(40):\n"
+        "    r = Reactor('R', reaction=parse('2A+B>3C'), conversion=0.6, rated_gpm=100, volume_gal=300, **side)\n"
+        "    inlet = Stream({'A': 7.1 + i / 7, 'B': 3.3, 'X': 0.37, 'D': 0.11, 'W': 0.7 / (i + 1)})\n"
+        "    print(list(r.steady_out(inlet, 90).items()))\n"
+    )
+    src = str(Path(__file__).resolve().parents[1] / "src")
+    seen = {
+        subprocess.run(
+            [sys.executable, "-c", code],
+            env={**os.environ, "PYTHONHASHSEED": str(h), "PYTHONPATH": src},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        for h in (0, 1, 2)
+    }
+    assert len(seen) == 1

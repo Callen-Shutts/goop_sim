@@ -1,6 +1,7 @@
 import pygame
 
 from goop_sim import prefs, settings
+from goop_sim.music import Music
 from goop_sim.run import saves
 from goop_sim.run.state import RunState
 from goop_sim.scenes import play, store
@@ -31,12 +32,17 @@ _POS_EVENTS = (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)
 
 
 class Game:
-    """Owns the window and the current scene. Starts on the title screen unless given a seed (or
-    `title=False`), which goes straight into a new run."""
+    """Owns the window and the current scene. With a seed (or `title=False`) it goes straight
+    into a new run; `title=True` starts on the title screen; by default (`title=None`, no seed)
+    the very first launch opens the tutorial (see `first_launch`) and later ones the title screen."""
 
     def __init__(self, seed: int | None = None, fullscreen: bool | None = None, title: bool | None = None):
+        pygame.mixer.pre_init(
+            44100, -16, 2, 2048
+        )  # a bigger buffer than the default, so a slow frame doesn't crackle
         pygame.init()
         saved = prefs.load()
+        self.music = Music(saved["music_volume"])
         self.fullscreen = saved["fullscreen"] if fullscreen is None else fullscreen
         self.user_scale = saved["ui_scale"]  # None = automatic
         self.window = self._open_window()
@@ -50,10 +56,20 @@ class Game:
         self.overlay = None  # the pause menu, drawn over the scene and given its events
         self.since_autosave = 0.0
         self.apply_size()
-        if title if title is not None else seed is None:
-            self.to_title()
-        else:
+        if title is False or (title is None and seed is not None):
             self.new_run(seed)
+        elif title is None and self.first_launch(saved):
+            self.start_tutorial()
+        else:
+            self.to_title()
+
+    @staticmethod
+    def first_launch(saved_prefs: dict) -> bool:
+        """Never started the tutorial and has no saves at all: a new player. Someone with saves
+        from before the tutorial existed isn't sent into it."""
+        return not saved_prefs.get("tutorial_seen") and all(
+            info.status == "empty" for info in saves.list_slots()
+        )
 
     # -- window -----------------------------------------------------------
 
@@ -137,17 +153,43 @@ class Game:
             (pygame.transform.scale if whole else pygame.transform.smoothscale)(self.frame, size, self.window)
         pygame.display.flip()
 
+    # -- music ------------------------------------------------------------
+
+    def set_music_volume(self, volume: int) -> None:
+        self.music.set_volume(volume)
+        prefs.save(music_volume=self.music.volume)
+
+    def toggle_music(self) -> None:
+        """M: music off, or back to the volume it had."""
+        self.set_music_volume(0 if self.music.volume else self.music.unmuted)
+        say = getattr(self.scene, "say", None)
+        if say:
+            say("Music on" if self.music.volume else "Music off")
+
     # -- run --------------------------------------------------------------
 
     def new_run(self, seed: int | None = None) -> None:
         self.run_state = RunState(seed)
         self.change_scene(PlayScene(self, self.run_state))
 
+    def start_tutorial(self) -> None:
+        """The guided tutorial mission (run/tutorial.py, scenes/tutorial.py). It is never saved,
+        so it leaves the autosave and the save slots alone."""
+        from goop_sim.run.tutorial import tutorial_run
+        from goop_sim.scenes.tutorial import Guide
+
+        prefs.save(tutorial_seen=True)  # started once: later launches open the title screen
+        self.run_state = tutorial_run()
+        scene = PlayScene(self, self.run_state)
+        scene.guide = Guide(scene)
+        self.change_scene(scene)
+
     def change_scene(self, scene) -> None:
         """Show `scene`. Entering a run's screen (a contract starting, the store opening, a run
         loaded) autosaves."""
         self.scene = scene
         self.overlay = None
+        self.music.play(scene.mood)
         if hasattr(scene, "on_resize"):
             scene.on_resize()
         self.autosave()
@@ -235,6 +277,8 @@ class Game:
             self.toggle_fullscreen()
         elif ctrl and event.key == pygame.K_q:
             self.quit()
+        elif event.key == pygame.K_m and not ctrl:
+            self.toggle_music()
         elif event.key == pygame.K_ESCAPE:
             self.escape(event)
         elif ctrl and event.key in (pygame.K_EQUALS, pygame.K_PLUS, pygame.K_KP_PLUS):
@@ -261,12 +305,16 @@ class Game:
 
     def update(self, dt: float) -> None:
         """One frame of logic. The pause menu stops the scene (and the plant) while it is open."""
+        self.music.update(dt)
+        dt = min(dt, settings.MAX_FRAME_S)
         if self.overlay is not None:
             self.overlay.update(dt)
             return
         self.scene.update(dt)
         self.since_autosave += dt
-        if self.since_autosave >= settings.AUTOSAVE_SECONDS:
+        # A store being stocked would have to be waited for: save as soon as it is ready instead.
+        busy = getattr(getattr(self.scene, "run", None), "dealing", False)
+        if self.since_autosave >= settings.AUTOSAVE_SECONDS and not busy:
             self.since_autosave = 0.0
             self.autosave()
 

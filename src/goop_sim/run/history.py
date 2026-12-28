@@ -2,7 +2,8 @@
 
 Only the layout is restored: which units are placed and where, the pipes, and the inventory
 order. Process state (tank contents, flows) is not rewound; a unit that goes back to the
-inventory is emptied, as it would be by hand.
+inventory is emptied, as it would be by hand. Money isn't rewound either, so buying or selling a
+unit is written into every step (`bought`, `sold`): undo never takes back a purchase or a sale.
 """
 
 from goop_sim.run.state import RunState
@@ -29,6 +30,18 @@ class History:
 
     def record(self) -> None:
         self.push(self.snapshot())
+
+    def bought(self, eq) -> None:
+        """`eq` was just added to the inventory: every step has it there."""
+        for _placed, _pipes, inventory in self.undo_stack + self.redo_stack:
+            inventory.append(eq)
+
+    def sold(self, eq) -> None:
+        """`eq` is gone for good: no step has it, or a pipe to it."""
+        for placed, pipes, inventory in self.undo_stack + self.redo_stack:
+            placed[:] = [(e, pos) for e, pos in placed if e is not eq]
+            pipes[:] = [p for p in pipes if eq not in (p.out.equipment, p.into.equipment)]
+            inventory[:] = [e for e in inventory if e is not eq]
 
     def undo(self) -> bool:
         if not self.undo_stack:

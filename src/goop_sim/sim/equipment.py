@@ -1,6 +1,7 @@
+import math
 from dataclasses import dataclass, field
 
-from goop_sim.sim.chemistry import ORGANIC, Properties, Reaction
+from goop_sim.sim.chemistry import LARGE, MEDIUM, ORGANIC, SMALL, Properties, Reaction
 from goop_sim.sim.stream import Stream
 
 
@@ -16,6 +17,7 @@ class Equipment:
     trait: str = ""  # archetype key, e.g. "pump.booster" (see content/archetypes.py); "" = plain
     rarity: str = "common"  # "common", "uncommon" or "rare"
     upgrades: list[str] = field(default_factory=list)  # titles of store upgrades applied, in order
+    discount: int = 0  # how far below its worth it was bought (parts bin): not paid back on selling
 
     def reset(self) -> None:
         """Clear anything the process left behind (contents, readings)."""
@@ -247,7 +249,9 @@ class Reactor(Equipment):
             for s, c in side.products.items():
                 nu_s[s] = nu_s.get(s, 0.0) + c
         s_in = next(iter(side.reactants)) if side and b > 0 else None
-        species = set(inflow) | set(nu_m) | set(nu_s)
+        species = dict.fromkeys(
+            (*inflow, *nu_m, *nu_s)
+        )  # not a set: its order changes from one launch to the next
         flow_out = q
         out: dict = {}
         for _ in range(60):
@@ -408,10 +412,34 @@ class Separator(Equipment):
         return {s: 0.5 + (f - 0.5) * k for s, f in self.top.items()}
 
     def split(self, stream: Stream, gpm: float = 0.0) -> tuple[Stream, Stream]:
-        fractions = self.effective_top(gpm)
+        return self.split_by(stream, self.effective_top(gpm))
+
+    def split_by(self, stream: Stream, fractions: dict[str, float]) -> tuple[Stream, Stream]:
+        """Split with these top shares (whatever the unit is set to now)."""
+        if self.distills:
+            stream = self.props.cook(stream)
         top = Stream({s: v * fractions.get(s, 0.5) for s, v in stream.items()})
         bottom = Stream({s: v - top[s] for s, v in stream.items()})
+        if self.distills:
+            self.props.carry_over(stream, top, bottom)
         return top, bottom
+
+    # How the level solver sees any separator: the settings it can run at, and how to set one.
+
+    def settings(self, refluxes=(REFLUX_DEFAULT,)) -> list[tuple]:
+        """(config, top shares) for every way this unit can be run; config is None if it has
+        nothing to set."""
+        if not self.distills:
+            return [(None, self.top)]
+        return [((cut, r), self.split_for(cut, r)) for cut in range(self.props.cuts) for r in refluxes]
+
+    def configure(self, config) -> None:
+        if config is not None:
+            self.cut, self.reflux = config
+            self.retune()
+
+    def capacity_with(self, config) -> float:
+        return self.capacity_at(config[1]) if config else self.rated_gpm
 
     def reset(self) -> None:
         self.load_gpm = 0.0
@@ -448,6 +476,125 @@ class Decanter(Separator):
 
     def nudge(self, steps: int) -> None:
         pass
+
+
+# How far a membrane can be opened: low passes little but only the smallest, high passes nearly all.
+OPENINGS = (0.25, 0.5, 1.0, 1.5, 2.5, 4.0, 7.0, 12.0)
+
+
+@dataclass(eq=False)
+class Membrane(Separator):
+    """Sorts by molecule size: small species pass through to the top outlet (0), large ones are
+    held back and leave by the bottom (1), medium ones in between. `medium_pass` and `large_pass`
+    are how easily those get through compared with a small one. The player sets `opening` (an index
+    into OPENINGS): open it wide to pass more of everything, close it for a purer, smaller stream."""
+
+    medium_pass: float = 0.30
+    large_pass: float = 0.06
+    opening: int = 4
+
+    @property
+    def distills(self) -> bool:
+        return False
+
+    def top_at(self, opening: int) -> dict[str, float]:
+        if self.props is None:
+            return {}
+        ease = {SMALL: 1.0, MEDIUM: self.medium_pass, LARGE: self.large_pass}
+        return {
+            s: 1 - math.exp(-ease[self.props.size.get(s, MEDIUM)] * OPENINGS[opening])
+            for s in self.props.ladder
+        }
+
+    def retune(self) -> None:
+        self.top = self.top_at(self.opening)
+
+    def __post_init__(self):
+        self.retune()
+
+    def set_opening(self, opening: int) -> None:
+        self.opening = min(len(OPENINGS) - 1, max(0, opening))
+        self.retune()
+
+    def nudge(self, steps: int) -> None:
+        self.set_opening(self.opening + steps)
+
+    def set_cut(self, cut: int) -> None:
+        pass
+
+    def set_reflux(self, reflux: float) -> None:
+        pass
+
+    def settings(self, refluxes=()) -> list[tuple]:
+        return [(i, self.top_at(i)) for i in range(len(OPENINGS))]
+
+    def configure(self, config) -> None:
+        if config is not None:
+            self.set_opening(config)
+
+    def capacity_with(self, config) -> float:
+        return self.rated_gpm
+
+
+@dataclass(eq=False)
+class Crystalliser(Separator):
+    """Freezes out whichever species the stream is mostly made of. Crystals leave by the top
+    outlet (0) at `crystal_purity` or better; everything still liquid leaves by the bottom (1).
+
+    It only works on a stream that is already rich: nothing freezes until one species is more than
+    `freeze_from` of the stream, and freezing stops when the liquid is back down to that share
+    (the lever rule), so a barely rich stream gives few crystals. Enrich first, and send the
+    liquid round again. Over its rating the crystals form too fast and trap more liquid."""
+
+    freeze_from: float = 0.6
+    crystal_purity: float = 0.95
+
+    @property
+    def distills(self) -> bool:
+        return False
+
+    def __post_init__(self):
+        self.retune()
+
+    def retune(self) -> None:
+        """`top` only says which species it can handle; what freezes depends on the stream."""
+        if self.props is not None:
+            self.top = dict.fromkeys(self.props.ladder, 0.5)
+
+    def set_cut(self, cut: int) -> None:
+        pass
+
+    def set_reflux(self, reflux: float) -> None:
+        pass
+
+    def nudge(self, steps: int) -> None:
+        pass
+
+    def frozen_share(self, richness: float) -> float:
+        """How much of the main species freezes out when it is `richness` of the stream."""
+        if richness <= self.freeze_from:
+            return 0.0
+        return (richness - self.freeze_from) / (richness * (1 - self.freeze_from))
+
+    def crystals(self, total: float, main: float, gpm: float = 0.0) -> tuple[float, float]:
+        """(gallons of the main species that freeze, share of everything else trapped with them)
+        when `main` of the `total` gallons is the main species."""
+        richness = main / total if total > 0 else 0.0
+        solid = main * self.frozen_share(richness)
+        others = total - main
+        if solid <= 0 or others <= 1e-12:
+            return solid, 0.0
+        clean = max(self.crystal_purity, (1 + richness) / 2)  # never a step backwards on a pure stream
+        clean = richness + (clean - richness) * overload(self.rated_gpm, gpm)
+        return solid, min(1.0, solid * (1 - clean) / clean / others)
+
+    def split(self, stream: Stream, gpm: float = 0.0) -> tuple[Stream, Stream]:
+        total, main = stream.total(), stream.dominant()
+        solid, trapped = self.crystals(total, stream[main], gpm) if main else (0.0, 0.0)
+        if solid <= 0:
+            return Stream(), stream.copy()
+        top = Stream({s: solid if s == main else v * trapped for s, v in stream.items()})
+        return top, Stream({s: max(0.0, v - top[s]) for s, v in stream.items()})
 
 
 SPLITTER_STEP = 0.05

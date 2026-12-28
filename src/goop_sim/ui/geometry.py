@@ -4,9 +4,11 @@ import math
 import pygame
 
 from goop_sim.sim.equipment import (
+    Crystalliser,
     Decanter,
     Equipment,
     Feed,
+    Membrane,
     Mixer,
     Outlet,
     Pump,
@@ -24,7 +26,9 @@ _SIZES = {
     Tank: (80, 110),
     Pump: (40, 40),
     Reactor: (80, 96),
-    Decanter: (96, 46),  # before Separator: a decanter is one
+    Decanter: (96, 46),  # before Separator: these three are ones
+    Crystalliser: (76, 92),
+    Membrane: (112, 40),
     Separator: (46, 150),
     Splitter: (44, 30),
     Mixer: (34, 34),

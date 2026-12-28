@@ -61,9 +61,27 @@ def test_letters_are_fixed_and_stoichiometry_varies():
     coefficients = {c for chem in chems for r in chem.chain for c in r.reactants.values()}
     assert coefficients == {1, 2, 3}
     assert any(len(c.raws_at(1)) == 2 for c in chems) and any(len(c.raws_at(1)) == 1 for c in chems)
-    late = [c for c in chems if "X" in c.raws]
-    assert 0.3 < len(late) / len(chems) < 0.7
-    assert all(1 < c.raws["X"] <= len(c.chain) for c in late)
+    assert all(1 < c.raws["X"] <= len(c.chain) for c in chems)  # every run brings in a new raw material
+    assert len({c.raws["X"] for c in chems}) == 3
+
+
+def test_reactions_join_streams_and_release_byproducts():
+    """No more 2C -> 2D -> 2E: later reactions always join two streams, branches come back
+    together, and something is released that has to be dealt with."""
+    for seed in SEEDS:
+        chem = generate_chemistry(random.Random(seed))
+        later = chem.chain[1:]
+        assert all(len(r.reactants) == 2 for r in later), [r.label for r in later]
+        assert any(set(r.reactants) <= set(chem.products) for r in later)  # two made products join
+        assert any(r.byproducts for r in later)
+        for i, r in enumerate(chem.chain):
+            assert sum(r.products.values()) == sum(r.reactants.values())
+            assert not set(r.products) & set(r.reactants)
+            for s in r.byproducts:
+                assert (
+                    s == chem.waste or s in chem.raws_at(i + 1) or s in chem.products[:i]
+                )  # already in the plant
+                assert r.products[s] <= sum(r.products.values()) / 3
 
 
 def test_feed_per_gal_follows_stoichiometry():
@@ -105,7 +123,7 @@ def test_starting_hand_is_lean_and_can_meet_contract_1():
         )  # one more when the dealt column wasn't enough (a free fix)
         extra += len(run.inventory) == base + 1
         assert solver.first_unmet(run.owned, run.chem, run.contract) is None
-    assert extra <= len(SEEDS) // 10  # the dealt hand nearly always does it alone
+    assert extra <= len(SEEDS) // 6  # the dealt hand usually does it alone (columns are modest)
 
 
 def test_dealt_pumps_have_a_tunable_range():
@@ -139,7 +157,10 @@ def test_grant_and_store_only_use_known_reactions():
     rng = random.Random(2)
     chem = generate_chemistry(rng)
     namer = Namer()
-    (reactor,) = level_grant(rng, chem, namer, 2)  # the new reaction's reactor, nothing else
+    reactor, *pumps = level_grant(
+        rng, chem, namer, 2
+    )  # the new reaction's reactor, and a pump for a new inlet
+    assert len(pumps) == (chem.raws["X"] == 2)
     assert reactor.reaction is chem.chain[1]
     assert level_grant(rng, chem, namer, 1) == []
     assert level_grant(rng, chem, namer, len(chem.chain) + 1) == []
@@ -396,8 +417,8 @@ def test_contract_purities_are_capped_to_what_the_plant_can_reach():
         assert solver.first_unmet(run.owned, run.chem, run.contract) is None  # contract 1: the hand is enough
         run.complete_contract()
         run.settle_feed(wait=True)
-        rails = run.rails()
-        assert solver.first_unmet(rails, run.chem, run.next_contract) is None  # with the NEEDED offers
+        for plant in run.rails():  # with the NEEDED offers, whichever of a pair you buy
+            assert solver.first_unmet(plant, run.chem, run.next_contract) is None
         assert all(o.purity >= solver.MIN_PURITY for o in run.next_contract.orders)
 
 
@@ -410,3 +431,26 @@ def test_steam_is_charged_at_payout_and_carried_over_restarts():
     assert pay.steam_fee == pytest.approx(1000 * STEAM_FEE)
     run.restart()
     assert run.steam_total == pytest.approx(1000)
+
+
+def test_a_spec_only_a_wasteful_plant_reaches_gets_easier_instead_of_tiny(monkeypatch):
+    """Smaller orders don't help when filling the reactors is what needs the feed."""
+    from goop_sim.content import solver
+
+    run = RunState(seed=3)
+    contract = run.contract
+    asked = [(o.quantity_gal, o.purity) for o in contract.orders]
+    eased = asked[0][1] - 0.02
+
+    def measure(owned, chem, c, caps, cancel=None):
+        return None if c.orders[0].purity > eased else Stream({"A": 1.0})
+
+    monkeypatch.setattr(solver, "measure_feed", measure)
+    monkeypatch.setattr(solver, "feed_required", lambda *a: Stream({"A": 1e6}))
+    assert run._workable_need(contract, run.owned, {"A": 100.0}, None) == {"A": 1.0}
+    for order, (quantity, purity) in zip(contract.orders, asked):
+        assert order.quantity_gal == quantity
+        assert order.purity == pytest.approx(purity - 0.04)
+    monkeypatch.setattr(solver, "feed_required", lambda *a: None)  # purity out of reach: not our problem
+    contract.orders[0].purity = 0.99
+    assert run._workable_need(contract, run.owned, {"A": 100.0}, None) is None

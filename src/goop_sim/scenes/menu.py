@@ -7,7 +7,7 @@ it is open, so the plant stops.
 import pygame
 
 from goop_sim.scenes.slots import ROW_W, SlotList
-from goop_sim.ui import theme, widgets
+from goop_sim.ui import theme, volume, widgets
 
 BUTTON_W, BUTTON_H, BUTTON_GAP = 300, 44, 10
 MAIN = (
@@ -37,7 +37,9 @@ class PauseMenu:
     def box(self) -> pygame.Rect:
         w, h = self.size()
         if self.page == "main":
-            rect = pygame.Rect(0, 0, BUTTON_W + 80, 90 + len(MAIN) * (BUTTON_H + BUTTON_GAP) + 10)
+            rect = pygame.Rect(
+                0, 0, BUTTON_W + 80, 90 + len(MAIN) * (BUTTON_H + BUTTON_GAP) + 20 + volume.HEIGHT
+            )
         else:
             rect = pygame.Rect(0, 0, ROW_W + 60, 90 + self.slots.height() + 110)
         rect.center = (w // 2, h // 2)
@@ -48,6 +50,10 @@ class PauseMenu:
         return pygame.Rect(
             box.centerx - BUTTON_W // 2, box.y + 70 + i * (BUTTON_H + BUTTON_GAP), BUTTON_W, BUTTON_H
         )
+
+    def volume_pos(self) -> tuple[int, int]:
+        box = self.box()
+        return box.centerx - volume.WIDTH // 2, box.bottom - volume.HEIGHT - 24
 
     def slots_origin(self) -> tuple[int, int]:
         box = self.box()
@@ -101,7 +107,9 @@ class PauseMenu:
                     if self.button_rect(i).collidepoint(event.pos):
                         self.act(action)
                         return
-                if not self.box().collidepoint(event.pos):
+                if not volume.click(self.game, self.volume_pos(), event.pos) and not self.box().collidepoint(
+                    event.pos
+                ):
                     self.close()
             elif self.back_rect().collidepoint(event.pos):
                 self.open_page("main")
@@ -130,6 +138,7 @@ class PauseMenu:
                 fill = theme.KEY_ACTIVE if i == 0 else theme.KEY
                 edge = theme.TAG_TEXT if rect.collidepoint(self.mouse) else theme.KEY_EDGE
                 widgets.draw_button(surface, self.mid, rect, label, fill, edge=edge)
+            volume.draw(surface, self.font, self.game, self.volume_pos(), self.mouse)
         else:
             self.slots.draw(surface, (self.font, self.mid), self.slots_origin(), self.mouse)
             widgets.draw_button(surface, self.mid, self.back_rect(), "BACK  [ESC]", theme.KEY)
