@@ -44,6 +44,19 @@ class Fonts:
         self.big = pygame.font.SysFont("consolas", 26, bold=True)
 
 
+BLURB_LINES = 3
+
+
+def short_blurb(font, blurb: str, width: int) -> list[str]:
+    """The card's words, wrapped. The store has the room for all of them: here the last sentences
+    go, rather than stop halfway."""
+    lines = widgets.wrap(font, blurb, width)
+    while len(lines) > BLURB_LINES and ". " in blurb:
+        blurb = blurb.rsplit(". ", 1)[0] + "."
+        lines = widgets.wrap(font, blurb, width)
+    return lines[:BLURB_LINES]
+
+
 def draw_rare_card(surface, fonts, rect, card, found=True, footer="", hot=False) -> None:
     """A card of the collection. One not found yet keeps its kind and a dim picture as a hint."""
     color = RARE if found else theme.CARD_EDGE
@@ -72,7 +85,7 @@ def draw_rare_card(surface, fonts, rect, card, found=True, footer="", hot=False)
     y = art.bottom + 5
     widgets.draw_text(surface, fonts.small, (rect.x + pad, y), kind, theme.MUTED, "topleft")
     if found:
-        for line in widgets.wrap(fonts.small, card.blurb, inner)[:3]:
+        for line in short_blurb(fonts.small, card.blurb, inner):
             y += 14
             widgets.draw_text(surface, fonts.small, (rect.x + pad, y), line, theme.TEXT, "topleft")
     widgets.draw_text(

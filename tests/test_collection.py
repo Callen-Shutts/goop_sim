@@ -16,6 +16,7 @@ from goop_sim.run import collection, saves
 from goop_sim.run.state import WIN_LEVEL, RunState
 from goop_sim.run.tutorial import tutorial_run
 from goop_sim.scenes import play, store
+from goop_sim.scenes.collection import CARD_W, Fonts, short_blurb
 from goop_sim.scenes.menu import MAIN as MENU_MAIN
 from goop_sim.scenes.play import PlayScene
 from goop_sim.scenes.store import StoreScene
@@ -165,6 +166,13 @@ def test_every_card_can_be_reached_in_the_smallest_window(game):
         game.handle_event(pygame.event.Event(pygame.MOUSEWHEEL, y=-1, x=0))
     game.draw()
     assert page.scroll > 0 and page.view().contains(page.card_rect(len(page.cards) - 1))
+
+
+def test_no_card_text_stops_halfway(game):
+    font = Fonts().small
+    for card in collection.rare_cards():
+        text = " ".join(short_blurb(font, card.blurb, CARD_W - 18))
+        assert text.endswith(".") and card.blurb.startswith(text)
 
 
 def test_buying_a_rare_in_the_store_collects_it_and_clears_its_new_tag(game):
