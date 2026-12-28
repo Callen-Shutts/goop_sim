@@ -79,6 +79,11 @@ class Offer:
         return int(round(self.base_price * (1 - SALE_DISCOUNT) / 10) * 10) if self.sale else self.base_price
 
     @property
+    def key(self) -> str:
+        """The archetype or upgrade type on the card."""
+        return self.item.key if isinstance(self.item, Upgrade) else self.item.trait
+
+    @property
     def rarity(self) -> str:
         return self.item.rarity
 
@@ -545,7 +550,7 @@ def stats(eq: Equipment) -> list[Stat]:
     if isinstance(eq, Splitter):
         return [Stat("FINE TUNING", (0.06 - eq.step) / 0.05, f"{eq.step:.0%} STEPS", 1.0)]
     if isinstance(eq, Mixer):
-        return [Stat("INLETS", eq.n_in, str(eq.n_in), 3)]
+        return [Stat("INLETS", eq.n_in, str(eq.n_in), 4)]
     return []
 
 

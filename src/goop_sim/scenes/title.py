@@ -1,4 +1,4 @@
-"""The title screen: CONTINUE, NEW GAME (with an optional seed), TUTORIAL, LOAD, QUIT."""
+"""The title screen: CONTINUE, NEW GAME (with an optional seed), TUTORIAL, COLLECTION, LOAD, QUIT."""
 
 import random
 
@@ -7,6 +7,7 @@ import pygame
 from goop_sim import version
 from goop_sim.run import saves
 from goop_sim.scenes.base import Scene
+from goop_sim.scenes.collection import CollectionPage
 from goop_sim.scenes.slots import ROW_W, SlotList
 from goop_sim.ui import theme, volume, widgets
 from goop_sim.ui.title_plant import TitlePlant
@@ -17,6 +18,7 @@ MAIN = (
     ("CONTINUE", "continue"),
     ("NEW GAME", "new"),
     ("TUTORIAL", "tutorial"),
+    ("COLLECTION", "collection"),
     ("LOAD", "load"),
     ("QUIT", "quit"),
 )
@@ -32,12 +34,13 @@ class TitleScene(Scene):
         self.mid = pygame.font.SysFont("consolas", 15, bold=True)
         self.big = pygame.font.SysFont("consolas", 26, bold=True)
         self.huge = pygame.font.SysFont("consolas", 64, bold=True)
-        self.page = "main"  # "main", "new" or "load"
+        self.page = "main"  # "main", "new", "load" or "collection"
         self.mouse = (0, 0)
         self.t = 0.0
         self.plant = TitlePlant()
         self.message = ""
         self.slots: SlotList | None = None
+        self.collection: CollectionPage | None = None
         self.seed_text = ""
         self.refresh()
 
@@ -52,7 +55,7 @@ class TitleScene(Scene):
         return self.game.layout_size
 
     def menu_top(self) -> int:
-        return self.size[1] // 2 - 40
+        return self.size[1] // 2 - 70
 
     def button_rect(self, i: int) -> pygame.Rect:
         return pygame.Rect(MARGIN, self.menu_top() + i * (BUTTON_H + BUTTON_GAP), BUTTON_W, BUTTON_H)
@@ -90,6 +93,8 @@ class TitleScene(Scene):
         self.message = ""
         if page == "load":
             self.slots = SlotList("load", on_load=self.game.load_slot)
+        elif page == "collection":
+            self.collection = CollectionPage(self.game, lambda: self.open_page("main"))
         elif page == "new":
             self.seed_text = str(random.randrange(MAX_SEED))  # noqa: TID251 - a fresh seed, meant to be unpredictable
         else:
@@ -104,7 +109,7 @@ class TitleScene(Scene):
             if error:
                 self.message = error
                 self.refresh()
-        elif action in ("new", "load"):
+        elif action in ("new", "load", "collection"):
             self.open_page(action)
         elif action == "tutorial":
             self.game.start_tutorial()
@@ -118,7 +123,9 @@ class TitleScene(Scene):
     # -- input --------------------------------------------------------------
 
     def handle_event(self, event) -> None:
-        if event.type == pygame.MOUSEMOTION:
+        if self.page == "collection" and event.type != pygame.KEYDOWN:
+            self.collection.handle_event(event)
+        elif event.type == pygame.MOUSEMOTION:
             self.mouse = event.pos
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             self.on_click(event.pos)
@@ -166,6 +173,9 @@ class TitleScene(Scene):
     # -- drawing ------------------------------------------------------------
 
     def draw(self, surface) -> None:
+        if self.page == "collection":
+            self.collection.draw(surface)
+            return
         w, h = self.size
         surface.fill(theme.BACKGROUND)
         for x in range(0, w, 20):  # the plant canvas's dot grid

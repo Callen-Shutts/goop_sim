@@ -3,6 +3,7 @@ import pygame
 from goop_sim import settings
 from goop_sim.content.archetypes import archetype_of, kind_of
 from goop_sim.content.store import SALE_DISCOUNT, column_cut, compare, delta_text, fix_routes
+from goop_sim.run import collection
 from goop_sim.run.state import RESTARTS, RunState
 from goop_sim.scenes.base import Scene
 from goop_sim.sim.equipment import Crystalliser, Decanter, Membrane, Pump, Reactor, Separator, Tank
@@ -86,6 +87,7 @@ class StoreScene(Scene):
         self.sell_scroll = 0
         self.guide = None  # the tutorial's store guidance (scenes/tutorial.Guide), drawn on top
         theme.set_species(run.chem.species, run.chem.waste)
+        self.missing = {c.key for c in collection.record(run).missing()}  # rares to mark NEW
         run.schedule_bonus()
         if run.bonus_result == "won" and run.bonus_payout:
             self.say(f"Bonus contract complete: +${run.bonus_payout.total:,}.")
@@ -278,12 +280,22 @@ class StoreScene(Scene):
             return
         if self.run.buy(offer):
             self.say(f"Bought {offer.item.name} {offer.title} for ${offer.price:,}. It's in your inventory.")
+            self.collected(offer)
             self.saved()
+
+    def collected(self, offer) -> None:
+        """A rare just bought goes into the collection."""
+        if offer.rarity != "rare" or self.run.tutorial:
+            return
+        if offer.key in self.missing:
+            self.say(f"{self.flash} New in your collection.")
+        self.missing = {c.key for c in collection.record(self.run).missing()}
 
     def apply_upgrade(self, offer, eq):
         preview = offer.item.preview(eq)
         if self.run.buy(offer, eq):
             self.say(f"{offer.title} on {eq.name}: {preview}.")
+            self.collected(offer)
             self.saved()
         else:
             self.say(f"Couldn't apply {offer.title} to {eq.name}.", ok=False)
@@ -556,6 +568,8 @@ class StoreScene(Scene):
             ribbons.append((f"{either}: {offer.needed}", theme.ALARM, theme.TEXT))
         if offer.sale and not offer.sold:
             ribbons.append((f"SALE -{SALE_DISCOUNT:.0%}", theme.SALE, theme.BACKGROUND))
+        if offer.rarity == "rare" and offer.key in self.missing and not (offer.sold or self.run.tutorial):
+            ribbons.append(("NEW", theme.RARITY["rare"], theme.BACKGROUND))
         x = rect.x + pad
         for text, fill, ink in ribbons:
             w = self.small.size(text)[0] + 12

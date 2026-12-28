@@ -7,9 +7,10 @@ import pygame
 import pytest
 
 from goop_sim.game import Game
-from goop_sim.run.state import RunState
+from goop_sim.run.state import WIN_LEVEL, RunState
 from goop_sim.scenes.play import PlayScene
 from goop_sim.scenes.store import StoreScene
+from goop_sim.scenes.win import WinScene
 
 
 @pytest.fixture
@@ -47,6 +48,19 @@ def test_the_payout_shows_at_once_and_the_store_opens_when_it_is_stocked(game, h
     run._deal_job["done"].wait(30)
     game.update(0.02)
     assert isinstance(game.scene, StoreScene) and len(run.offers) == 6
+
+
+def test_the_win_screen_waits_for_the_store_too(game, held):
+    scene, run = game.scene, game.run_state
+    run.level = WIN_LEVEL
+    scene.show_result("met")
+    scene.on_continue()
+    game.update(0.02)
+    assert run.won and run.dealing and isinstance(game.scene, PlayScene)
+    held.set()
+    run._deal_job["done"].wait(30)
+    game.update(0.02)
+    assert isinstance(game.scene, WinScene) and len(run.offers) == 6
 
 
 def test_a_background_deal_is_the_same_deal():

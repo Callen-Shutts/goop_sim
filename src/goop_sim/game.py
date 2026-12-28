@@ -225,13 +225,15 @@ class Game:
     def load_slot(self, slot: str) -> str | None:
         """Load a save and show the screen it was saved on. Returns an error message, or None."""
         from goop_sim.scenes.store import StoreScene
+        from goop_sim.scenes.win import WinScene
 
         try:
             run, record = saves.load(slot)
         except saves.SaveError as exc:
             return str(exc)
         self.run_state = run
-        scene = StoreScene(self, run) if record.get("scene") == "store" else PlayScene(self, run)
+        kinds = {"store": StoreScene, "win": WinScene}
+        scene = kinds.get(record.get("scene"), PlayScene)(self, run)
         if hasattr(scene, "restore"):
             scene.restore(record)
         self.change_scene(scene)

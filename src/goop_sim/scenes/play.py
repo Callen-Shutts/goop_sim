@@ -8,7 +8,7 @@ from goop_sim import settings
 from goop_sim.content.parts import PARTS as PART_LIST
 from goop_sim.run import saves
 from goop_sim.run.history import History
-from goop_sim.run.state import RunState
+from goop_sim.run.state import WIN_LEVEL, RunState
 from goop_sim.scenes.base import Scene
 from goop_sim.sim.chemistry import SIZE_NAMES
 from goop_sim.sim.equipment import (
@@ -375,7 +375,7 @@ class PlayScene(Scene):
             return None
         if self.result:
             if self.result["kind"] in ("met", "bonus_failed"):
-                return {"scene": "store"}
+                return {"scene": "win" if self.run.won and not self.run.win_seen else "store"}
             if self.run.restarts_left <= 0:
                 return None
         return {
@@ -511,6 +511,8 @@ class PlayScene(Scene):
             else:
                 pay = run.complete_contract(wait=False)  # stocked while you read the payout
                 title, button = f"CONTRACT {run.level} COMPLETE", "GO TO STORE"
+                if run.won and not run.win_seen:
+                    title, button = "FINAL CONTRACT COMPLETE", "YOU WIN: CONTINUE"
             lines = [
                 "BASE PAY".ljust(32) + f"${pay.base:>7,.0f}",
                 f"PURITY BONUS ({pay.avg_purity:.1%} avg)".ljust(32) + f"+${pay.purity_bonus:>6,.0f}",
@@ -552,7 +554,8 @@ class PlayScene(Scene):
             lines.append("Your plant stays as it is for the next contract.")
         else:
             title, button = "RUN OVER", "NEW RUN"
-            lines.append(f"You reached contract {run.level}.")
+            won = f"You won at contract {WIN_LEVEL} and" if run.won else "You"
+            lines.append(f"{won} reached contract {run.level}.")
             saves.delete(saves.AUTOSAVE)  # roguelike: a finished run can't be continued (manual slots stay)
         self.result = {"kind": kind, "title": title, "lines": lines, "button": button}
         if title == "RUN OVER":
@@ -593,7 +596,11 @@ class PlayScene(Scene):
             scene.guide = Guide(scene)
             self.game.change_scene(scene)
         elif self.run.dealing:
-            self.result["leaving"] = True  # the store opens by itself once it is stocked
+            self.result["leaving"] = True  # the next screen opens by itself once the store is stocked
+        elif self.run.won and not self.run.win_seen:
+            from goop_sim.scenes.win import WinScene
+
+            self.game.change_scene(WinScene(self.game, self.run))
         elif self.result["kind"] in ("met", "bonus_failed"):
             from goop_sim.scenes.store import StoreScene
 
@@ -987,6 +994,8 @@ class PlayScene(Scene):
         pygame.draw.rect(surface, theme.PANEL, (0, 0, W, CANVAS_TOP))
         pygame.draw.line(surface, theme.PANEL_EDGE, (0, CANVAS_TOP - 1), (W, CANVAS_TOP - 1))
         label = "TUTORIAL" if run.tutorial else "BONUS" if run.in_bonus else f"CONTRACT {run.level}"
+        if label.startswith("CONTRACT") and not run.won:
+            label += f"/{WIN_LEVEL}"
         widgets.draw_text(
             surface,
             self.mid,
