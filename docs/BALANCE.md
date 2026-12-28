@@ -207,6 +207,21 @@ careful play *safer* with money (smart 6.3% -> 2.0% before #9, frugal 14.0% -> 4
 after shopping is $6.2k before contract 8. The simulator doesn't model how much harder the plant
 is to design. If playtests say money is too loose, lower `BASE_PAY` or `BONUS_PAY` first.
 
+## After tricky products, crystallisers and membranes (2026-12-28)
+
+Product traits that columns can't beat, two new separators, and a choice of two NEEDED cards. Same
+economy constants. The player buys the first card of a pair (the cheaper fix). A small sample, 24
+runs per player type, because the solver has more designs to try and the simulator is slower:
+
+| | fail before #6 | fail before #9 | avg contracts done |
+|---|---|---|---|
+| **weighted mix** | **22.5%** | | |
+| smart | 0.0% | 0.0% | 8.00 |
+| impulsive | 70.8% | 79.2% | 4.17 |
+| frugal | 4.2% | 8.3% | 7.83 |
+
+Inside the 10-30% target. Median cash after shopping is $5.0k before contract 8.
+
 ## How we got here
 
 1. Baseline with the new rules exposed a bug: the NEEDED guarantee only fixed the strictest

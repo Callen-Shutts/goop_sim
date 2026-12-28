@@ -417,8 +417,8 @@ def test_contract_purities_are_capped_to_what_the_plant_can_reach():
         assert solver.first_unmet(run.owned, run.chem, run.contract) is None  # contract 1: the hand is enough
         run.complete_contract()
         run.settle_feed(wait=True)
-        rails = run.rails()
-        assert solver.first_unmet(rails, run.chem, run.next_contract) is None  # with the NEEDED offers
+        for plant in run.rails():  # with the NEEDED offers, whichever of a pair you buy
+            assert solver.first_unmet(plant, run.chem, run.next_contract) is None
         assert all(o.purity >= solver.MIN_PURITY for o in run.next_contract.orders)
 
 

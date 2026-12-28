@@ -2,10 +2,10 @@ import pygame
 
 from goop_sim import settings
 from goop_sim.content.archetypes import archetype_of, kind_of
-from goop_sim.content.store import SALE_DISCOUNT, column_cut, compare, delta_text
+from goop_sim.content.store import SALE_DISCOUNT, column_cut, compare, delta_text, fix_routes
 from goop_sim.run.state import RESTARTS, RunState
 from goop_sim.scenes.base import Scene
-from goop_sim.sim.equipment import Decanter, Pump, Reactor, Separator, Tank
+from goop_sim.sim.equipment import Crystalliser, Decanter, Membrane, Pump, Reactor, Separator, Tank
 from goop_sim.ui import theme, widgets
 
 TOP = theme.TOOLBAR_HEIGHT
@@ -44,6 +44,8 @@ _ICON_FOR = {
     "reactor": Reactor("R"),
     "column": Separator("C"),
     "decanter": Decanter("D"),
+    "crystalliser": Crystalliser("CR"),
+    "membrane": Membrane("MB"),
     "pump": Pump("P"),
     "tank": Tank("T"),
 }
@@ -401,11 +403,17 @@ class StoreScene(Scene):
                 theme.TEXT,
                 "topright",
             )
-        needed = [o for o in self.run.offers if o.needed and not o.sold]
-        if needed:
-            cost = sum(o.price for o in needed)
+        routes = fix_routes(self.run.offers)
+        if routes[0]:
+            cost = min(sum(o.price for o in route) for route in routes)
             short = " - YOU'RE SHORT" if cost > self.run.money else ""
-            warn = f"YOUR PLANT CAN'T MEET THIS YET: BUY THE NEEDED CARD{'S' if len(needed) > 1 else ''} (${cost:,}){short}"
+            n = len(routes[0])
+            if len(routes) == 1:
+                which, price = f"THE NEEDED CARD{'S' if n > 1 else ''}", f"${cost:,}"
+            else:
+                which = "EITHER NEEDED CARD" if n == 1 else "THE NEEDED CARDS (ONE OF THE PAIR)"
+                price = f"FROM ${cost:,}"
+            warn = f"CAN'T MEET THIS YET: BUY {which} ({price}){short}"
             widgets.draw_text(surface, self.mid, (rect.right - 12, y + 24), warn, theme.ALARM, "topright")
         if self.grant:
             names = ", ".join(f"{eq.name} {archetype_of(eq).title.upper()}" for eq in self.grant)
@@ -456,7 +464,7 @@ class StoreScene(Scene):
             surface, self.font, (x, y), text, theme.WARN if warn else theme.TEXT, "topleft"
         )
         if nxt.bought:
-            widgets.draw_text(
+            end = widgets.draw_text(
                 surface,
                 self.font,
                 (end.right + 24, y),
@@ -464,6 +472,12 @@ class StoreScene(Scene):
                 theme.OK,
                 "topleft",
             )
+
+        # What makes the products awkward, as far as there is room (the plant view lists them all).
+        products = sorted({o.species for o in nxt.orders})
+        notes = [note for s in products if (note := widgets.trait_note(self.run.chem.props, s))]
+        text = widgets.fit_text(self.font, "   ".join(notes), W - 32 - end.right - 24)
+        widgets.draw_text(surface, self.font, (W - 32, y), text, theme.WARN, "topright")
 
     # -- cards -------------------------------------------------------------
 
@@ -524,7 +538,8 @@ class StoreScene(Scene):
         # Ribbons over the top edge: NEEDED, SALE, LOCKED.
         ribbons = []
         if offer.needed and not offer.sold:
-            ribbons.append((f"NEEDED: {offer.needed}", theme.ALARM, theme.TEXT))
+            either = "EITHER ONE" if offer.choice else "NEEDED"
+            ribbons.append((f"{either}: {offer.needed}", theme.ALARM, theme.TEXT))
         if offer.sale and not offer.sold:
             ribbons.append((f"SALE -{SALE_DISCOUNT:.0%}", theme.SALE, theme.BACKGROUND))
         x = rect.x + pad

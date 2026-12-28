@@ -28,7 +28,8 @@ free reactor. Before each contract:
 4. `solver.run` pushes the contract's whole feed through `Network.step` (real holdup, real
    per-stream grading at the outlets). The contract is beaten only if every order is delivered.
 
-The solver's plant is deliberately plain: no recycles, no tanks, at most 3 columns per product.
+The solver's plant is deliberately plain: no recycles, no tanks, at most 3 separators
+per product, and at most one crystalliser, always last.
 It is a lower bound. A player can always do at least this well.
 
 ## How the game keeps its side of the deal
@@ -37,6 +38,12 @@ It is a lower bound. A player can always do at least this well.
   reactor + fixes so far, the next store slot is a fixing column. It is built against what is
   actually left in that product's stream: reactants, species carried over from upstream, waste.
   It is the cheapest that makes the solver succeed, commons first.
+- **Either of two.** A fix can come with a second card that does the same job another way. Each is
+  checked on its own, the feed is sized for both plants, and the runs below buy one or the other in
+  turn (`(seed + level) % 2`).
+- **Traits.** The solver plays by them: a column in its designs cooks heat-sensitive species and can't
+  part a product from its boiling partner past 85%. `tests/test_tricky_products.py` checks its quick
+  version of every unit against the real one.
 - **Robust designs only.** A design's purity is its worst with the mixing ratio one splitter step
   (5%) off either way, and it must clear the spec by 2 points. Nothing depends on a ratio a person
   can't set.

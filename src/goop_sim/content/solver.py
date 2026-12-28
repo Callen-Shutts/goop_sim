@@ -28,14 +28,15 @@ whole runs through this (see tests/test_beatability.py and tools/beatability.py)
 
 import dataclasses
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from functools import cached_property
-from itertools import combinations
-from operator import mul
+from functools import cached_property, partial
 
+from goop_sim.content.purify import Purifier, Step
 from goop_sim.sim.equipment import (
     REFLUX_DEFAULT,
     REFLUX_MAX,
+    Crystalliser,
     Feed,
     Mixer,
     Outlet,
@@ -76,9 +77,8 @@ class Train:
     share: float  # share of the inlet volume from sources[0] (1.0 with one source)
     columns: tuple
     keep_top: tuple  # per column: True if the product leaves by the top
-    configs: tuple  # per column: (cut, reflux) for a distillation column, None for a fixed one
-    reacted: Stream  # what leaves the reactor, per gallon in
-    factors: dict  # per species: the share of it the columns keep
+    configs: tuple  # per column: how to set it (Separator.configure), None if there is nothing to set
+    purified: Callable[[], Stream]  # the product's stream after the columns, per gallon in
     cost_in: Stream  # gallons of each raw feed per gallon into the reactor (upstream included)
     nominal: float  # purity at exactly `share`
     robust_purity: float  # worst purity with the mixing ratio SHARE_SLOP off either way
@@ -98,7 +98,7 @@ class Train:
     @cached_property
     def comp(self) -> Stream:
         """Composition of the purified product stream, per gallon."""
-        return Stream({k: v * self.factors.get(k, 1.0) / self.gain for k, v in self.reacted.items()})
+        return self.purified().scaled(1 / self.gain)
 
     @cached_property
     def cost(self) -> Stream:
@@ -210,25 +210,57 @@ def _steady_out(reactor: Reactor, inlet: Stream) -> Stream:
     return out
 
 
-def _kept(top: dict, keep_top: bool, k: str) -> float:
-    f = top.get(k, 0.5)
-    return f if keep_top else 1 - f
-
-
 REFLUXES = (REFLUX_DEFAULT, REFLUX_MAX)  # reflux settings the solver tries on a distillation column
 MAX_PER_COLUMN = 2  # columns considered per cut, per reaction
+MAX_PER_OTHER = 2  # settings considered per decanter or membrane, per reaction
+MAX_FINISHERS = 1  # crystallisers considered per reaction
 
 
-def column_settings(col: Separator) -> list[tuple]:
-    """(config, top shares) for every way `col` can be run: each cut at each of REFLUXES for a
-    distillation column, as it is for a fixed one or a decanter."""
-    if not col.distills:
-        return [(None, col.top)]
-    return [((cut, r), col.split_for(cut, r)) for cut in range(col.props.cuts) for r in REFLUXES]
+def _useful_steps(free, product: str, worst: dict) -> list[Step]:
+    """The separators and settings worth trying: they keep the product and reject something that
+    is there. `worst` is each contaminant's biggest share across the mixing ratios tried.
+
+    Each column at each cut (its best reflux there); then, per cut, the best few columns (ties to
+    the one with fewer stages, so an easy cut doesn't use up a big column), so designs can combine
+    different cuts: one removing the lights, one the heavies. A decanter or membrane keeps its few
+    best settings, and is always tried: it may be the only way round a pair columns can't split."""
+    dirt = [k for k, f in worst.items() if f > TRACE]
+    columns: dict = {}
+    others = []
+    for unit in free:
+        best: dict = {}
+        for config, top in unit.settings(REFLUXES):
+            step = Step(unit, top[product] >= 0.5, config, top, product)
+            ks = step.kept(product)
+            # keeping the product counts too
+            gain = sum(worst[k] * (1 - step.kept(k) / max(ks, 1e-9)) for k in dirt) * ks
+            if gain <= 1e-9:
+                continue
+            # coarse: a hair's change in feed must not flip the choice
+            entry = (round(gain, 4), -unit.stages, step)
+            place = config[0] if unit.distills else config
+            if place not in best or entry[:2] > best[place][:2]:
+                best[place] = entry
+        if unit.distills:
+            for cut, entry in best.items():
+                columns.setdefault(cut, []).append(entry)
+        else:
+            others += sorted(best.values(), key=lambda e: -e[0])[:MAX_PER_OTHER]
+    scored = []
+    for entries in columns.values():
+        entries.sort(key=lambda e: (-e[0], -e[1]))
+        scored += entries[:MAX_PER_COLUMN]
+    scored.sort(key=lambda e: (-e[0], -e[1]))
+    others.sort(key=lambda e: -e[0])
+    scored = scored[: max(MAX_RELEVANT - len(others), MAX_RELEVANT // 2)] + others[: MAX_RELEVANT // 2]
+    scored.sort(key=lambda e: (-e[0], -e[1]))
+    return [step for _gain, _stages, step in scored]
 
 
-def capacity_of(col: Separator, config) -> float:
-    return col.capacity_at(config[1]) if config else col.rated_gpm
+def _finishers(free, product: str) -> list[Step]:
+    """The best crystallisers, used last: they need a stream that is already rich."""
+    units = sorted((c for c in free if isinstance(c, Crystalliser)), key=lambda c: -c.crystal_purity)
+    return [Step(c, True, None, c.top, product) for c in units[:MAX_FINISHERS]]
 
 
 def _trains_for(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
@@ -240,7 +272,8 @@ def _trains_for(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
     out = []
     taken = frozenset().union(*src_used) if src_used else frozenset()
     free = [c for c in columns if c not in taken and product in c.top]
-    settings = {c: column_settings(c) for c in free}
+    sorters = [c for c in free if not isinstance(c, Crystalliser)]
+    finishers = _finishers(free, product)
     memo: dict = {}
 
     def outflow(reactor, share):
@@ -257,8 +290,6 @@ def _trains_for(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
 
     for reactor in reactors:
         outs = {share: outflow(reactor, share) for share in shares}
-        # Columns worth trying: they keep the product and reject something present at some
-        # mixing ratio (each contaminant at its worst share across the ratios tried).
         worst: dict = {}
         for mixed, _c in outs.values():
             vol = mixed.total()
@@ -267,74 +298,26 @@ def _trains_for(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
             for k, v in mixed.items():
                 if k != product:
                     worst[k] = max(worst.get(k, 0.0), v / vol)
-        dirt = [k for k, f in worst.items() if f > TRACE]
-        # Each column at each cut (its best reflux there); then, per cut, the best few columns
-        # (ties to the one with fewer stages, so an easy cut doesn't use up a big column), so
-        # designs can combine different cuts: one removing the lights, one the heavies.
-        by_cut: dict = {}
-        for col in free:
-            best_here: dict = {}
-            for config, top in settings[col]:
-                up = top[product] >= 0.5
-                ks = _kept(top, up, product)
-                gain = (
-                    sum(worst[k] * (1 - _kept(top, up, k) / max(ks, 1e-9)) for k in dirt) * ks
-                )  # keeping the product counts too
-                if gain <= 1e-9:
-                    continue
-                cut = config[0] if config else ("fixed", id(col))
-                entry = (
-                    round(gain, 4),
-                    -getattr(col, "stages", 0),
-                    col,
-                    up,
-                    config,
-                    top,
-                )  # coarse: a hair's change in feed must not flip the choice
-                if cut not in best_here or entry[:2] > best_here[cut][:2]:
-                    best_here[cut] = entry
-            for cut, entry in best_here.items():
-                by_cut.setdefault(cut, []).append(entry)
-        scored = []
-        for entries in by_cut.values():
-            entries.sort(key=lambda e: (-e[0], -e[1]))
-            scored += entries[:MAX_PER_COLUMN]
-        scored.sort(key=lambda e: (-e[0], -e[1]))
-        scored = [(g, col, up, cfg, top) for g, _st, col, up, cfg, top in scored[:MAX_RELEVANT]]
         species = sorted(set(chem.all_species).union(*(mixed for mixed, _c in outs.values())))
-        main = species.index(product)
-        combos = []  # (columns, keep_top, configs, per-species keep factors, columns in use, the factors as a list)
-        for n in range(0, min(MAX_TRAIN, len(scored)) + 1):
-            for combo in combinations(scored, n):
-                if len({id(c[1]) for c in combo}) < n:
-                    continue  # one column can only be in one place
-                factors = {
-                    k: math.prod(_kept(top, up, k) for _g, _col, up, _cfg, top in combo) for k in species
-                }
-                combos.append(
-                    (
-                        tuple(c[1] for c in combo),
-                        tuple(c[2] for c in combo),
-                        tuple(c[3] for c in combo),
-                        factors,
-                        taken.union(c[1] for c in combo),
-                        list(factors.values()),
-                    )
-                )
+        present = {product, *(k for k, f in worst.items() if f > TRACE)}
+        steps = _useful_steps(sorters, product, worst)
+        purifier = Purifier(steps, finishers, MAX_TRAIN, species, product, chem.props, present)
+        lines = [
+            (
+                units := tuple(s.unit for s in line),
+                tuple(s.keep_top for s in line),
+                tuple(s.config for s in line),
+                taken.union(units),
+            )
+            for line in purifier.lines
+        ]
         after: dict = {}
 
-        def purities(
-            share, reactor=reactor, species=species, main=main, combos=combos, after=after
-        ) -> list[tuple[float, float]]:
-            """(purity, gallons left) after each combo, at this mixing ratio. The defaults bind this
-            reactor's values, not whatever the loop holds later."""
+        def purities(share, reactor=reactor, purifier=purifier, after=after) -> list[tuple[float, float]]:
+            """(purity, gallons left) after each line of separators, at this mixing ratio. The
+            defaults bind this reactor's values, not whatever the loop holds later."""
             if share not in after:
-                mixed = outflow(reactor, share)[0]
-                amounts = [mixed.get(k, 0.0) for k in species]
-                rows = after[share] = []
-                for *_rest, keep in combos:
-                    total = sum(map(mul, amounts, keep))
-                    rows.append((amounts[main] * keep[main] / total, total) if total > 1e-12 else (0.0, 0.0))
+                after[share] = purifier.results(outflow(reactor, share)[0])
             return after[share]
 
         for share in shares:
@@ -347,8 +330,8 @@ def _trains_for(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
                     purities(round(min(0.999, max(0.001, share + d)), 6)) for d in (-SHARE_SLOP, SHARE_SLOP)
                 ]
                 robust = [min(trio) for trio in zip(here, *off)]
-            for (cols, ups, cfgs, factors, used, _keep), (nominal, total), (worst_purity, _t) in zip(
-                combos, here, robust
+            for i, ((units, ups, configs, used), (nominal, total), (worst_purity, _t)) in enumerate(
+                zip(lines, here, robust)
             ):
                 if total > 1e-12:
                     out.append(
@@ -357,11 +340,10 @@ def _trains_for(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
                             reactor,
                             list(srcs),
                             share,
-                            cols,
+                            units,
                             ups,
-                            cfgs,
-                            mixed,
-                            factors,
+                            configs,
+                            partial(purifier.after, i, mixed),
                             cost_in,
                             nominal,
                             worst_purity,
@@ -388,14 +370,24 @@ def _beam(trains: list[Train], width: int = BEAM) -> list[Train]:
     return [front[round(i * step)] for i in range(width)]
 
 
-def solve(owned, chem, contract, feed_budget: float = FEED_BUDGET, first: bool = False) -> Plan:  # noqa: C901 - complexity debt, see CONTRIBUTING.md
+def reaches_all(owned, chem, contract) -> bool:
+    """Whether some design reaches every order's purity. Much quicker than a full `solve` when the
+    answer is no: a design that already misses one order isn't followed any further."""
+    plan = solve(owned, chem, contract, first=True, strict=True)
+    return not plan.purity_unmet
+
+
+def solve(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
+    owned, chem, contract, feed_budget: float = FEED_BUDGET, first: bool = False, strict: bool = False
+) -> Plan:
     """The best canonical design for `contract` using the reactors and columns in `owned`.
 
     Depth-first over the reactions the contract needs, upstream first: each reaction's designs
     are worked out for the upstream designs already chosen (so every consumer of a product uses
     the same stream) and with the columns still free; the BRANCH most promising are explored.
     Best = fewest unmet orders, then closest to spec, then least feed. With `first`, stop at the
-    first design that reaches every purity (enough to answer "can this be done?")."""
+    first design that reaches every purity (enough to answer "can this be done?"). With `strict`,
+    drop every design that misses an order: see reaches_all."""
     orders = list(contract.orders)
     feed_comp = {s: _normal(Stream(st)) for s, st in contract.feeds.items()}
     needed = needed_reactions(chem, [o.species for o in orders])
@@ -484,8 +476,13 @@ def solve(owned, chem, contract, feed_budget: float = FEED_BUDGET, first: bool =
         r = needed[i]
         options = candidates(r, chosen)
         if not options:
+            if strict:
+                return False
             return visit(i + 1, chosen)  # no reactor (or no upstream): the plan reports it unmet
+        order = ordered.get(r.product)
         for t in options:
+            if strict and order is not None and t.purity < order.purity + PURITY_MARGIN:
+                continue
             chosen[r] = t
             if visit(i + 1, chosen):
                 return True
@@ -525,6 +522,8 @@ def cap_purities(contract, owned, chem, rounds: int = 5) -> list:
     possibly make; `owned` should include the store's backstop kit, so the cap is what the
     player could reach by buying the NEEDED offers. Returns the orders that were lowered."""
     lowered = []
+    if reaches_all(owned, chem, contract):
+        return lowered
     for _ in range(rounds):
         plan = solve(owned, chem, contract)
         changed = False
@@ -543,6 +542,8 @@ def cap_purities(contract, owned, chem, rounds: int = 5) -> list:
 
 def first_unmet(owned, chem, contract):
     """The strictest order whose purity the equipment can't reach (by `solve`), or None."""
+    if reaches_all(owned, chem, contract):
+        return None
     unmet = solve(owned, chem, contract, first=True).purity_unmet
     return unmet[0] if unmet else None
 
@@ -639,7 +640,7 @@ def build(plan: Plan, chem, contract, gpm: float | None = None) -> Built:  # noq
         return copies[eq]
 
     rated = [t.reactor.rated_gpm for t in plan.trains.values()] + [
-        capacity_of(c, cfg) for t in plan.trains.values() for c, cfg in zip(t.columns, t.configs)
+        c.capacity_with(cfg) for t in plan.trains.values() for c, cfg in zip(t.columns, t.configs)
     ]
     if gpm is None:
         # every unit's load is at most the total feed rate (no recycles), so stay under the
@@ -673,9 +674,7 @@ def build(plan: Plan, chem, contract, gpm: float | None = None) -> Built:  # noq
         port = Port(reactor, "out")
         for col, up, cfg in zip(t.columns, t.keep_top, t.configs):
             c = copy(col)
-            if cfg is not None:
-                c.cut, c.reflux = cfg
-                c.retune()
+            c.configure(cfg)
             net.connect(port, Port(c, "in"))
             port = Port(c, "out", 0 if up else 1)
             waste_in.append(Port(c, "out", 1 if up else 0))

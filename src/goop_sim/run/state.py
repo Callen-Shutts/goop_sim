@@ -7,7 +7,15 @@ import threading
 from goop_sim.content import solver
 from goop_sim.content.equipment import Namer, level_grant, price_of, starting_hand
 from goop_sim.content.parts import PART
-from goop_sim.content.store import Offer, backstop_kit, fixing_item, reroll_offers, sell_price, stock_store
+from goop_sim.content.store import (
+    Offer,
+    backstop_kit,
+    fix_routes,
+    fixing_item,
+    reroll_offers,
+    sell_price,
+    stock_store,
+)
 from goop_sim.content.upgrades import Upgrade
 from goop_sim.run.contract import FEED_GAL, Contract, Payout, feed_name, make_bonus, make_contract, settle
 from goop_sim.sim.chemistry import generate_chemistry
@@ -93,9 +101,7 @@ class RunState:
         # The dealt columns start set up the way the solver would run them for contract 1.
         for train in solver.solve(self.owned, self.chem, first).trains.values():
             for col, config in zip(train.columns, train.configs):
-                if config is not None:
-                    col.cut, col.reflux = config
-                    col.retune()
+                col.configure(config)
         self.ensure_feed(first, self.owned)
         self.start_contract(first)
 
@@ -195,14 +201,19 @@ class RunState:
             pipe.empty()
 
     def ensure_feed(
-        self, contract: Contract, owned: list[Equipment], cancel: threading.Event | None = None
+        self,
+        contract: Contract,
+        owned: list[Equipment],
+        cancel: threading.Event | None = None,
+        keep: bool = False,
     ) -> None:
         """Beatability guarantee for quantity: if `owned` can reach the contract's purities but
         the level solver's built plant, run in the real simulation, needs more feed than the
         contract has (with FEED_HEADROOM to spare), give it more. Feed is free; only purity is
         the player's problem. Up to FEED_TOPUP_MAX times the rolled feed; if even that isn't
         enough (deep products can cost ~1,000 gal of feed per gallon), the orders shrink until it
-        is (pay doesn't depend on quantity). Safe to call again (after a reroll).
+        is (pay doesn't depend on quantity). Safe to call again (after a reroll); with `keep`, the
+        feed an earlier call gave is only ever added to.
 
         Purity is re-checked against `owned` (the plant on rails) with the final feed: the solver's
         search can land on a worse design for a hair's change in feed composition (rounding the
@@ -217,6 +228,8 @@ class RunState:
             return cancel is not None and cancel.is_set()
 
         scale = dict.fromkeys(rolled, 1.0)
+        if keep:
+            scale = {s: contract.feeds[s].total() / st.total() for s, st in rolled.items()}
         for _round in range(FEED_ROUNDS):
             need = solver.measure_feed(owned, self.chem, contract, caps, cancel=cancel)
             for _ in range(4):
@@ -277,11 +290,13 @@ class RunState:
             "done": threading.Event(),
             "cancel": threading.Event(),
         }
-        owned = list(self.rails())
+        plants = self.rails()
 
         def compute():
             try:
-                self.ensure_feed(work, owned, cancel=job["cancel"])
+                # Enough feed whichever way you fix the plant: each size only adds to the last.
+                for i, owned in enumerate(plants):
+                    self.ensure_feed(work, owned, cancel=job["cancel"], keep=i > 0)
             finally:
                 job["done"].set()
 
@@ -312,9 +327,11 @@ class RunState:
             order.quantity_gal = done.quantity_gal
             order.purity = done.purity
 
-    def rails(self) -> list[Equipment]:
-        """What the plant will have for the next contract if you buy only the NEEDED offers."""
-        return self.owned + self.grant + [o.item for o in self.offers if o.needed and not o.is_upgrade]
+    def rails(self) -> list[list[Equipment]]:
+        """What the plant can have for the next contract if you buy only the NEEDED offers: one
+        list, or one per card where two of them do the same job."""
+        base = self.owned + self.grant
+        return [base + [o.item for o in route] for route in fix_routes(self.offers)]
 
     @property
     def offspec_total(self) -> float:
@@ -532,6 +549,11 @@ class RunState:
             offer.item.apply(target)
         else:
             self.inventory.append(offer.item)
+            if offer.choice:  # the other card did the same job: it is just another card now
+                for o in self.offers:
+                    if o.choice and o is not offer:
+                        o.needed, o.choice = "", False
+                offer.choice = False
         self.money -= offer.price
         offer.sold = True
         offer.locked = False

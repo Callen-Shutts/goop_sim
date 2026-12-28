@@ -21,6 +21,7 @@ from goop_sim.content.store import (
     Stat,
     compare,
     delta_text,
+    fix_routes,
     item_price,
     sell_price,
     stats,
@@ -28,7 +29,17 @@ from goop_sim.content.store import (
 from goop_sim.content.upgrades import TYPES, UPGRADE_TYPES, Upgrade, roll_upgrade
 from goop_sim.run.state import RunState
 from goop_sim.sim.chemistry import generate_chemistry, parse
-from goop_sim.sim.equipment import Decanter, Mixer, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import (
+    Crystalliser,
+    Decanter,
+    Membrane,
+    Mixer,
+    Pump,
+    Reactor,
+    Separator,
+    Splitter,
+    Tank,
+)
 from goop_sim.sim.stream import Stream
 
 SEEDS = range(30)
@@ -60,6 +71,8 @@ def test_every_sold_archetype_builds_a_tagged_unit_of_its_kind():
         "reactor": Reactor,
         "column": Separator,
         "decanter": Decanter,
+        "crystalliser": Crystalliser,
+        "membrane": Membrane,
         "splitter": Splitter,
         "mixer": Mixer,
     }
@@ -209,6 +222,8 @@ def test_every_upgrade_previews_and_applies_on_a_fitting_unit():
         ),
         "column": Separator("C", props=generate_chemistry(random.Random(0)).props, stages=12, rated_gpm=100),
         "decanter": Decanter("D", props=generate_chemistry(random.Random(0)).props, rated_gpm=100),
+        "crystalliser": Crystalliser("CR", props=generate_chemistry(random.Random(0)).props, rated_gpm=100),
+        "membrane": Membrane("MB", props=generate_chemistry(random.Random(0)).props, rated_gpm=100),
         "pump": Pump("P", min_gpm=20, max_gpm=200),
         "tank": Tank("T", capacity_gal=2000),
     }
@@ -277,8 +292,8 @@ def test_rows_do_their_jobs():
             if isinstance(item, Reactor):
                 assert next(iter(item.reaction.products)) in wanted
                 assert item.reaction in run.chem.known(run.level + 1)
-            elif isinstance(item, Separator):  # a column (any cut) or a decanter
-                assert item.distills or isinstance(item, Decanter)
+            elif isinstance(item, Separator):  # a column (any cut) or another way to separate
+                assert item.distills or isinstance(item, (Decanter, Crystalliser, Membrane))
             else:
                 assert isinstance(item, Pump)
         for o in ups:
@@ -315,14 +330,16 @@ def test_store_guarantees_a_fix_when_the_plant_cant_meet_the_next_contract():
         assert contract_offer.needed == f"{unmet.species} AT {unmet.purity:.0%}+"
         assert isinstance(contract_offer.item, (Separator, Reactor))  # stages, a decanter or a better reactor
         # with every NEEDED offer, the level solver can reach every purity
-        fixes = [o.item for o in run.offers if o.needed]
-        assert solver.first_unmet(future + fixes, run.chem, run.next_contract) is None
+        for route in fix_routes(run.offers):
+            fixes = [o.item for o in route]
+            assert solver.first_unmet(future + fixes, run.chem, run.next_contract) is None
         # a reroll keeps the guarantee
         run.money = 10_000
         run.reroll()
         assert run.offers[0].needed and isinstance(run.offers[0].item, (Separator, Reactor))
-        fixes = [o.item for o in run.offers if o.needed]
-        assert solver.first_unmet(future + fixes, run.chem, run.next_contract) is None
+        for route in fix_routes(run.offers):
+            fixes = [o.item for o in route]
+            assert solver.first_unmet(future + fixes, run.chem, run.next_contract) is None
     assert needed_seen > 5  # many runs need something new for contract 2
 
 
@@ -530,3 +547,53 @@ def test_reselling_a_part_never_pays():
     assert sell_price(drum) - before == pytest.approx(
         (price_of(drum) - worth) / 2, abs=10
     )  # upgrades still count
+
+
+# -- two ways to fix the plant ---------------------------------------------------------
+
+
+def runs_with_a_pair(seeds=range(40)):
+    for seed in seeds:
+        run = paid_run(seed)
+        if len(fix_routes(run.offers)) > 1:
+            yield run
+
+
+def test_some_stores_offer_two_different_fixes_and_buying_one_is_enough():
+    seen = 0
+    for run in runs_with_a_pair():
+        seen += 1
+        first, second = [o for o in run.offers if o.choice]
+        assert first.needed == second.needed
+        assert type(first.item) is not type(second.item)  # a real choice, not two columns
+        run.money = 10_000
+        run.buy(second)
+        assert second.sold and not first.needed and not first.choice
+        assert not any(o.choice for o in run.offers)
+        assert len(fix_routes(run.offers)) == 1
+    assert seen >= 5
+
+
+def test_feed_is_enough_for_either_fix():
+    from goop_sim.content import solver
+
+    checked = 0
+    for run in runs_with_a_pair(range(16)):
+        run.settle_feed(wait=True)
+        contract = run.next_contract
+        for plant in run.rails():
+            stock = {s: st.total() for s, st in contract.feeds.items()}
+            assert solver.measure_feed(plant, run.chem, contract, stock) is not None, contract.summary
+        checked += 1
+    assert checked
+
+
+def test_a_locked_card_is_not_half_of_a_pair_after_a_reroll():
+    run = next(runs_with_a_pair())
+    run.money = 10_000
+    offer = next(o for o in run.offers if o.choice)
+    offer.locked = True
+    run.reroll()
+    assert offer in run.offers
+    pair = [o for o in run.offers if o.choice]
+    assert offer not in pair and len(pair) in (0, 2)

@@ -14,7 +14,18 @@ from dataclasses import dataclass
 
 from goop_sim.content.equipment import Namer, default_cut
 from goop_sim.sim.chemistry import Chemistry, Reaction, side_reaction_for
-from goop_sim.sim.equipment import Decanter, Equipment, Mixer, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import (
+    Crystalliser,
+    Decanter,
+    Equipment,
+    Membrane,
+    Mixer,
+    Pump,
+    Reactor,
+    Separator,
+    Splitter,
+    Tank,
+)
 
 RARITIES = ("common", "uncommon", "rare")
 
@@ -40,7 +51,7 @@ def roll_rarity(rng: random.Random, level: int, floor: str = "common") -> str:
 @dataclass(frozen=True)
 class Archetype:
     key: str  # stored on the unit as `trait`
-    kind: str  # "pump", "tank", "reactor", "column", "decanter", "splitter", "mixer"
+    kind: str  # "pump", "tank", "reactor", "column", "decanter", "crystalliser", "membrane", "splitter", "mixer"
     title: str
     blurb: str  # one line: what it is for
     build: Callable | None = (
@@ -118,6 +129,31 @@ def _decanter(leak, rated):
             namer("D"),
             props=chem.props,
             leak=round(_pick(leak, t, rng, 0.1), 3),
+            rated_gpm=_round(_pick(rated, t, rng, 0.08), 10),
+        )
+
+    return build
+
+
+def _crystalliser(purity, rated):
+    def build(rng, namer, chem, t, reaction=None):
+        return Crystalliser(
+            namer("CR"),
+            props=chem.props,
+            crystal_purity=round(_pick(purity, t, rng), 3),
+            rated_gpm=_round(_pick(rated, t, rng, 0.08), 10),
+        )
+
+    return build
+
+
+def _membrane(medium_pass, large_pass, rated):
+    def build(rng, namer, chem, t, reaction=None):
+        return Membrane(
+            namer("MB"),
+            props=chem.props,
+            medium_pass=round(_pick(medium_pass, t, rng, 0.1), 3),
+            large_pass=round(_pick(large_pass, t, rng, 0.1), 3),
             rated_gpm=_round(_pick(rated, t, rng, 0.08), 10),
         )
 
@@ -240,6 +276,21 @@ CATALOG: list[Archetype] = [
         "Splits by phase: organics up, water down. No steam.",
         _decanter((0.06, 0.04, 0.02), (200, 300, 420)),
     ),
+    # units for what columns can't do
+    Archetype(
+        "crystalliser.standard",
+        "crystalliser",
+        "Crystalliser",
+        "Freezes out the main species, very pure. Needs a stream over 60% rich; recycle its liquid.",
+        _crystalliser((0.95, 0.97, 0.985), (90, 130, 180)),
+    ),
+    Archetype(
+        "membrane.standard",
+        "membrane",
+        "Membrane",
+        "Small molecules pass, large ones don't. Close it for purity.",
+        _membrane((0.30, 0.22, 0.15), (0.06, 0.04, 0.02), (140, 200, 280)),
+    ),
     # splitters and mixers
     Archetype("splitter.standard", "splitter", "Splitter", "Splits a stream two ways in 5% steps."),
     Archetype(
@@ -261,6 +312,8 @@ _KIND_OF = {
     Tank: "tank",
     Reactor: "reactor",
     Decanter: "decanter",
+    Crystalliser: "crystalliser",
+    Membrane: "membrane",
     Separator: "column",
     Splitter: "splitter",
     Mixer: "mixer",
