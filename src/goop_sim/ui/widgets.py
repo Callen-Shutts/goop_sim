@@ -642,7 +642,7 @@ def crystalliser_lines(eq: Crystalliser) -> list[str]:
         "FREEZES THE MAIN SPECIES",
         f"FEED IT OVER {eq.freeze_from:.0%} PURE",
         f"CRYSTALS: {eq.crystal_purity:.1%} PURE",
-        "LIQUID: SEND IT ROUND AGAIN",
+        "LIQUID: SEND IT ROUND",
     ]
 
 

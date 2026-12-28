@@ -1242,7 +1242,7 @@ class PlayScene(Scene):
             lines = [(line, theme.TEXT) for line in widgets.crystalliser_lines(eq)]
             lines[0] = (lines[0][0], theme.TAG_TEXT)
             lines.append((f"CAPACITY {eq.capacity_gpm:.0f} GPM", theme.MUTED))
-            lines.append(("Weak feed? Nothing freezes.", theme.MUTED))
+            lines.append(("Weak feed freezes nothing", theme.MUTED))
         elif isinstance(eq, Decanter):
             props = eq.props
             org = " ".join(sp for sp in props.ladder if props.phase[sp] == "org") if props else "-"
