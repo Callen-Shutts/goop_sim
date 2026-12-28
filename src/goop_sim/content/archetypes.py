@@ -47,6 +47,7 @@ class Archetype:
         None  # (rng, namer, chem, tier, reaction) -> Equipment; None = standard (dealt, not sold)
     )
     min_rarity: str = "common"
+    max_rarity: str = "rare"  # lower when a rarer one would be no better
     needs_reaction: bool = False  # reactors: which reaction they run
 
 
@@ -137,7 +138,7 @@ def _splitter(step):
 
 def _mixer(inlets):
     def build(rng, namer, chem, t, reaction=None):
-        return Mixer(namer("MX"), n_in=inlets)
+        return Mixer(namer("MX"), n_in=inlets[t])
 
     return build
 
@@ -249,10 +250,16 @@ CATALOG: list[Archetype] = [
         "Tunes in 1% steps.",
         _splitter((0.01, 0.01, 0.01)),
         "uncommon",
+        "uncommon",
     ),
     Archetype("mixer.standard", "mixer", "Mixer", "Joins two streams."),
     Archetype(
-        "mixer.manifold", "mixer", "3-way manifold", "Joins three streams in one unit.", _mixer(3), "uncommon"
+        "mixer.manifold",
+        "mixer",
+        "Manifold",
+        "Joins three streams, four if rare.",
+        _mixer((3, 3, 4)),
+        "uncommon",
     ),
 ]
 ARCHETYPES = {a.key: a for a in CATALOG}
@@ -297,10 +304,12 @@ def make(
     rarity: str,
     reaction: Reaction | None = None,
 ) -> Equipment:
-    """Build a unit of `arch` at `rarity` (raised to the archetype's minimum). A reactor runs
+    """Build a unit of `arch` at `rarity` (kept within the archetype's range). A reactor runs
     `reaction`; a column starts with its cut next to `reaction`'s product."""
     if tier(rarity) < tier(arch.min_rarity):
         rarity = arch.min_rarity
+    if tier(rarity) > tier(arch.max_rarity):
+        rarity = arch.max_rarity
     eq = arch.build(rng, namer, chem, tier(rarity), reaction)
     eq.trait, eq.rarity = arch.key, rarity
     return eq

@@ -6,6 +6,7 @@ it is open, so the plant stops.
 
 import pygame
 
+from goop_sim.scenes.collection import CollectionPage
 from goop_sim.scenes.slots import ROW_W, SlotList
 from goop_sim.ui import theme, volume, widgets
 
@@ -14,6 +15,7 @@ MAIN = (
     ("RESUME", "resume"),
     ("SAVE TO SLOT", "save"),
     ("LOAD", "load"),
+    ("COLLECTION", "collection"),
     ("MAIN MENU", "title"),
     ("QUIT TO DESKTOP", "quit"),
 )
@@ -25,8 +27,9 @@ class PauseMenu:
         self.font = pygame.font.SysFont("consolas", 13)
         self.mid = pygame.font.SysFont("consolas", 15, bold=True)
         self.big = pygame.font.SysFont("consolas", 26, bold=True)
-        self.page = "main"  # "main", "save" or "load"
+        self.page = "main"  # "main", "save", "load" or "collection"
         self.slots: SlotList | None = None
+        self.collection: CollectionPage | None = None
         self.mouse = (0, 0)
 
     # -- layout -------------------------------------------------------------
@@ -70,7 +73,9 @@ class PauseMenu:
 
     def open_page(self, page: str) -> None:
         self.page = page
-        if page == "save":
+        if page == "collection":
+            self.collection = CollectionPage(self.game, lambda: self.open_page("main"))
+        elif page == "save":
             self.slots = SlotList("save", on_save=self.game.save_to)
         elif page == "load":
             self.slots = SlotList("load", on_load=self.game.load_slot, confirm_load=True)
@@ -91,7 +96,7 @@ class PauseMenu:
     def act(self, action: str) -> None:
         if action == "resume":
             self.close()
-        elif action in ("save", "load"):
+        elif action in ("save", "load", "collection"):
             self.open_page(action)
         elif action == "title":
             self.game.to_title()
@@ -99,7 +104,9 @@ class PauseMenu:
             self.game.quit()
 
     def handle_event(self, event) -> None:
-        if event.type == pygame.MOUSEMOTION:
+        if self.page == "collection":
+            self.collection.handle_event(event)
+        elif event.type == pygame.MOUSEMOTION:
             self.mouse = event.pos
         elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
             if self.page == "main":
@@ -124,6 +131,9 @@ class PauseMenu:
     # -- drawing ------------------------------------------------------------
 
     def draw(self, surface) -> None:
+        if self.page == "collection":
+            self.collection.draw(surface)
+            return
         shade = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
         shade.fill(theme.OVERLAY_SHADE)
         surface.blit(shade, (0, 0))

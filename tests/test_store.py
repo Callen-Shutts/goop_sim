@@ -114,7 +114,8 @@ def test_archetypes_are_lopsided():
     for seed in SEEDS:
         assert build("reactor.selective", "common", seed).side is None
     assert build("splitter.precision", "common").step == pytest.approx(0.01)
-    assert build("mixer.manifold", "common").n_in == 3
+    assert build("mixer.manifold", "common").n_in == 3 and build("mixer.manifold", "rare").n_in == 4
+    assert build("splitter.precision", "rare").rarity == "uncommon"  # a rare one would be no better
 
 
 def test_rare_odds_rise_with_level():
