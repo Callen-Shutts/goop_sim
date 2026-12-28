@@ -131,7 +131,7 @@ booster.
 | Tank | **Surge drum** (small, cheap; for recycles), **Storage** (8,000-20,000 gal) |
 | Reactor | **Catalyst bed** (high conversion 80-92%, low throughput), **High-throughput** (big flows, 48-63%), **Selective** (never makes waste) |
 | Column | **Sharp-cut** (clean split, low capacity), **High-capacity** (fast, sloppy), **Polisher** (tiny and nearly perfect; uncommon+) |
-| Splitter / mixer | **Precision splitter** (1% steps; uncommon+), **3-way manifold** (uncommon+) |
+| Splitter / mixer | **Precision splitter** (1% steps; uncommon+), **Manifold** (3 inlets, 4 if rare; uncommon+) |
 
 Rarity odds rise with level. Rare goes 4% → 25%; common goes 72% → 35%, never lower.
 

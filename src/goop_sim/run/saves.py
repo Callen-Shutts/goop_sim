@@ -55,7 +55,7 @@ class SlotInfo:
     level: int = 0
     money: int = 0
     seed: int = 0
-    scene: str = ""  # "play" or "store"
+    scene: str = ""  # "play", "store" or "win"
     saved_at: float = 0.0  # time.time()
 
     @property
@@ -68,7 +68,7 @@ class SlotInfo:
 
     @property
     def where(self) -> str:
-        return "STORE" if self.scene == "store" else "PLANT"
+        return {"store": "STORE", "win": "WON"}.get(self.scene, "PLANT")
 
     @property
     def summary(self) -> str:

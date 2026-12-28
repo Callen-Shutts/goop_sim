@@ -3,6 +3,8 @@
 import copy
 import random
 import threading
+import uuid
+from collections import Counter
 
 from goop_sim.content import solver
 from goop_sim.content.equipment import Namer, level_grant, price_of, starting_hand
@@ -17,6 +19,7 @@ from goop_sim.sim.stream import Stream
 
 RESTARTS = 2  # per contract: restock the feed and empty the plant
 START_MONEY = 325
+WIN_LEVEL = 10  # meeting this contract wins the run; it can go on after that
 REROLL_COST = 50
 REROLL_STEP = 25  # each reroll in the same store costs this much more
 FEED_HEADROOM = 1.15  # a contract's feed covers the solver's measured need by this much
@@ -48,6 +51,11 @@ class RunState:
         self.seed = seed if seed is not None else random.randrange(2**31)  # noqa: TID251
         self.rng = random.Random(self.seed)
         self.chem = chem if chem is not None else generate_chemistry(self.rng)
+        # Which run this is, for the collection: the seed can be typed again, the id can't.
+        self.run_id = uuid.uuid4().hex
+        self.rares: Counter = Counter()  # rare cards bought, by archetype or upgrade key
+        self.won = False  # contract WIN_LEVEL is met
+        self.win_seen = False  # ... and the win screen has been left for the store
         self.tutorial = False  # the guided tutorial run: never saved, ends back at the title screen
         self.namer = Namer()
         self.net = Network()
@@ -118,14 +126,23 @@ class RunState:
             ("in_bonus", False),
             ("_bonus_job", None),
             ("tutorial", False),
+            ("won", False),
+            ("win_seen", False),
         ):
             self.__dict__.setdefault(key, value)
+        if "run_id" not in self.__dict__:  # a save from before the collection
+            self.run_id = f"seed-{self.seed}"
+            self.rares = self._rares_owned()
         # Saves from before reactions kept volume made 1 product per extent (2A + 3C -> D). Fix
         # the chain in place: reactors share these Reaction objects, so they are fixed too.
         for reaction in self.chem.chain:
             if len(reaction.products) == 1:
                 product = next(iter(reaction.products))
                 reaction.products[product] = sum(reaction.reactants.values())
+
+    def _rares_owned(self) -> Counter:
+        """Rare units still owned. Rare upgrades can't be told apart once applied."""
+        return Counter(eq.trait for eq in self.owned if eq.rarity == "rare")
 
     def resume(self) -> None:
         """After loading: size the next contract's feed again if it wasn't finished when saved
@@ -372,6 +389,7 @@ class RunState:
         """Pay out the met contract and stock the store. Call once per contract."""
         payout = self._bank()
         self.last_payout = payout
+        self.won = self.won or self.level >= WIN_LEVEL
         self.reroll_cost = REROLL_COST
         self.deal_next()
         return payout
@@ -532,6 +550,8 @@ class RunState:
             offer.item.apply(target)
         else:
             self.inventory.append(offer.item)
+        if offer.rarity == "rare":
+            self.rares[offer.key] += 1
         self.money -= offer.price
         offer.sold = True
         offer.locked = False

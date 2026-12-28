@@ -471,6 +471,6 @@ class Splitter(Equipment):
 
 @dataclass(eq=False)
 class Mixer(Equipment):
-    """Joins streams (two inlets; a manifold has three)."""
+    """Joins streams (two inlets; a manifold has three or four)."""
 
     n_in: int = 2
