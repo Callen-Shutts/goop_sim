@@ -3,7 +3,18 @@
 import random
 
 from goop_sim.sim.chemistry import Chemistry, Reaction, side_reaction_for
-from goop_sim.sim.equipment import Decanter, Equipment, Mixer, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import (
+    Crystalliser,
+    Decanter,
+    Equipment,
+    Membrane,
+    Mixer,
+    Pump,
+    Reactor,
+    Separator,
+    Splitter,
+    Tank,
+)
 
 SIDE_REACTION_CHANCE = 0.35
 
@@ -111,6 +122,10 @@ def price_of(eq: Equipment) -> int:
         value = 150 + 600 * eq.conversion + 1.1 * eq.rated_gpm - (130 if eq.side else 0)
     elif isinstance(eq, Decanter):
         value = 150 + 0.5 * eq.rated_gpm + 3000 * max(0.0, 0.06 - eq.leak)
+    elif isinstance(eq, Crystalliser):
+        value = 220 + 0.8 * eq.rated_gpm + 3000 * max(0.0, eq.crystal_purity - 0.95)
+    elif isinstance(eq, Membrane):
+        value = 160 + 0.5 * eq.rated_gpm + 600 * max(0.0, 0.35 - eq.medium_pass)
     elif isinstance(eq, Separator) and eq.distills:
         value = 60 + 20 * eq.stages + 0.7 * eq.rated_gpm  # stages are what you pay for
     elif isinstance(eq, Separator):

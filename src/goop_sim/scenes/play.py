@@ -10,11 +10,15 @@ from goop_sim.run import saves
 from goop_sim.run.history import History
 from goop_sim.run.state import WIN_LEVEL, RunState
 from goop_sim.scenes.base import Scene
+from goop_sim.sim.chemistry import SIZE_NAMES
 from goop_sim.sim.equipment import (
+    OPENINGS,
     REFLUX_MAX,
     REFLUX_MIN,
     REFLUX_STEP,
+    Crystalliser,
     Decanter,
+    Membrane,
     Outlet,
     Pump,
     Separator,
@@ -438,7 +442,7 @@ class PlayScene(Scene):
             self.selected = None
         self.scroll = min(self.scroll, self.max_scroll())
 
-    LADDER_ROOM = 44  # the volatility ladder under the reactions
+    LADDER_ROOM = 58  # the volatility ladder and molecule sizes under the reactions
 
     def legend_rect(self) -> pygame.Rect:
         height = 48 + 18 * len(self.run.chem.known(self.run.level))
@@ -505,7 +509,7 @@ class PlayScene(Scene):
                 pay = run.complete_bonus()
                 title, button = "BONUS CONTRACT COMPLETE", "BACK TO STORE"
             else:
-                pay = run.complete_contract()
+                pay = run.complete_contract(wait=False)  # stocked while you read the payout
                 title, button = f"CONTRACT {run.level} COMPLETE", "GO TO STORE"
                 if run.won and not run.win_seen:
                     title, button = "FINAL CONTRACT COMPLETE", "YOU WIN: CONTINUE"
@@ -591,6 +595,8 @@ class PlayScene(Scene):
             scene = StoreScene(self.game, self.run)
             scene.guide = Guide(scene)
             self.game.change_scene(scene)
+        elif self.run.dealing:
+            self.result["leaving"] = True  # the next screen opens by itself once the store is stocked
         elif self.run.won and not self.run.win_seen:
             from goop_sim.scenes.win import WinScene
 
@@ -817,6 +823,9 @@ class PlayScene(Scene):
             self.toast = (text, ok, left - dt)
         if self.guide is not None:
             self.guide.update(dt)
+        if self.result and self.result.get("leaving") and not self.run.dealing:
+            self.on_continue()
+            return
         if self.result or not self.running:
             return
         sim_dt = dt * SIM_SPEED * self.speed
@@ -1129,7 +1138,7 @@ class PlayScene(Scene):
 
     def draw_faceplate(self, surface):
         rect, eq = FACEPLATE, self.selected
-        widgets.draw_frame(surface, self.font, rect, f"FACEPLATE  {eq.name}" if eq else "FACEPLATE")
+        widgets.draw_frame(surface, self.font, rect, f"FACEPLATE {eq.name}" if eq else "FACEPLATE")
         x, y, w = rect.x + 10, rect.y + 28, rect.width - 20
         if eq is not None and not eq.fixed:
             # small "return to inventory" key in the title strip
@@ -1142,8 +1151,8 @@ class PlayScene(Scene):
                     "Click a unit to inspect",
                     "and tune it here.",
                     "",
-                    "Wheel over a pump, splitter,",
-                    "tank or column to adjust it.",
+                    "Wheel to adjust a pump, splitter,",
+                    "tank, column or membrane.",
                 ]
             ):
                 widgets.draw_text(surface, self.font, (x, y + 4 + i * 18), line, theme.MUTED, "topleft")
@@ -1214,23 +1223,8 @@ class PlayScene(Scene):
                 eq,
                 "STEP 5%",
             )
-        elif isinstance(eq, Decanter):
-            props = eq.props
-            org = " ".join(sp for sp in props.ladder if props.phase[sp] == "org") if props else "-"
-            aq = " ".join(sp for sp in props.ladder if props.phase[sp] == "aq") if props else "-"
-            lines = [
-                ("SPLITS BY PHASE, NO STEAM", theme.TAG_TEXT),
-                (f"TOP  (ORGANIC): {org or '-'}", theme.TEXT),
-                (f"BTM  (AQUEOUS): {aq or '-'}", theme.TEXT),
-                (f"{eq.leak:.0%} OF EACH GOES THE WRONG WAY", theme.MUTED),
-                (f"CAPACITY {eq.capacity_gpm:.0f} GPM", theme.MUTED),
-                ("", theme.MUTED),
-                ("Only helps where phases differ.", theme.MUTED),
-            ]
-            for i, (line, color) in enumerate(lines):
-                widgets.draw_text(surface, self.font, (x, y + 4 + i * 18), line, color, "topleft")
-        elif isinstance(eq, Separator) and eq.distills:
-            self.draw_column_controls(surface, eq, x, y, w)
+        elif isinstance(eq, Separator):
+            self.draw_separator_controls(surface, eq, x, y, w)
         elif isinstance(eq, Splitter):
             widgets.draw_text(
                 surface, self.font, (x, y + 6), "Share of flow to TOP outlet", theme.MUTED, "topleft"
@@ -1249,6 +1243,59 @@ class PlayScene(Scene):
         else:
             for i, line in enumerate(widgets.details(eq)[1:9]):
                 widgets.draw_text(surface, self.font, (x, y + i * 18), line, theme.TEXT, "topleft")
+
+    def draw_separator_controls(self, surface, eq, x, y, w):
+        """What each kind of separator lets you set, or how it works if there is nothing to set."""
+        if isinstance(eq, Membrane):
+            self.draw_membrane_controls(surface, eq, x, y, w)
+            return
+        if eq.distills:
+            self.draw_column_controls(surface, eq, x, y, w)
+            return
+        if isinstance(eq, Crystalliser):
+            lines = [(line, theme.TEXT) for line in widgets.crystalliser_lines(eq)]
+            lines[0] = (lines[0][0], theme.TAG_TEXT)
+            lines.append((f"CAPACITY {eq.capacity_gpm:.0f} GPM", theme.MUTED))
+            lines.append(("Weak feed freezes nothing", theme.MUTED))
+        elif isinstance(eq, Decanter):
+            props = eq.props
+            org = " ".join(sp for sp in props.ladder if props.phase[sp] == "org") if props else "-"
+            aq = " ".join(sp for sp in props.ladder if props.phase[sp] == "aq") if props else "-"
+            lines = [
+                ("SPLITS BY PHASE, NO STEAM", theme.TAG_TEXT),
+                (f"TOP  (ORGANIC): {org or '-'}", theme.TEXT),
+                (f"BTM  (AQUEOUS): {aq or '-'}", theme.TEXT),
+                (f"{eq.leak:.0%} OF EACH GOES THE WRONG WAY", theme.MUTED),
+                (f"CAPACITY {eq.capacity_gpm:.0f} GPM", theme.MUTED),
+                ("", theme.MUTED),
+                ("Only helps where phases differ.", theme.MUTED),
+            ]
+        else:
+            lines = [(line, theme.TEXT) for line in widgets.details(eq)[1:9]]
+        for i, (line, color) in enumerate(lines):
+            text = widgets.fit_text(self.font, line, w)
+            widgets.draw_text(surface, self.font, (x, y + 4 + i * 18), text, color, "topleft")
+
+    def draw_membrane_controls(self, surface, eq, x, y, w):
+        """What share of each size passes now, and the OPENING slider that sets it."""
+        props = eq.props
+        for size, name in enumerate(SIZE_NAMES):
+            some = [sp for sp in eq.top if props.size.get(sp) == size]
+            share = f"{eq.top[some[0]]:4.0%}" if some else "  - "
+            line = widgets.fit_text(self.font, f"{name[0]} {share}  {' '.join(some)}", w)
+            widgets.draw_text(surface, self.font, (x, y + size * 16), line, theme.TEXT, "topleft")
+        last = len(OPENINGS) - 1
+        self._slider(
+            surface,
+            y + 56,
+            f"OPENING {widgets.opening_text(eq)}",
+            eq.opening / last,
+            "PURER",
+            "MORE",
+            lambda f, m=eq: m.set_opening(round(f * last)),
+            eq,
+            f"CAP {eq.capacity_gpm:.0f} GPM",
+        )
 
     def draw_column_controls(self, surface, eq, x, y, w):
         """CUT: which neighbours of the volatility ladder the column splits between (arrow keys,
@@ -1366,6 +1413,10 @@ class PlayScene(Scene):
             widgets.draw_text(
                 surface, self.font, (rect.x + 10, rect.y + 26 + i * 18), reaction.label, theme.TEXT, "topleft"
             )
+            note = widgets.trait_note(self.run.chem.props, reaction.product)
+            widgets.draw_text(
+                surface, self.font, (rect.right - 10, rect.y + 26 + i * 18), note, theme.WARN, "topright"
+            )
         bottom = rect.bottom - (self.LADDER_ROOM if self.run.chem.props is not None else 0)
         x = rect.x + 10
         for species, color in theme.SPECIES.items():
@@ -1381,13 +1432,14 @@ class PlayScene(Scene):
 
     def draw_ladder(self, surface, area: pygame.Rect):
         """The run's boiling order, lightest left: species chips with the relative volatility
-        between neighbours (green easy, amber hard, red: always together), aqueous species ringed."""
+        between neighbours (green easy, amber hard, red: always together), aqueous species ringed,
+        and each species' molecule size below it."""
         props = self.run.chem.props
         widgets.draw_text(
             surface,
             self.font,
             (area.x, area.y + 2),
-            "VOLATILITY  LIGHT > HEAVY   O = AQUEOUS",
+            "LIGHT > HEAVY   O AQUEOUS" + ("   S/M/L MOLECULE SIZE" if props.size else ""),
             theme.MUTED,
             "topleft",
         )
@@ -1400,6 +1452,9 @@ class PlayScene(Scene):
             widgets.draw_text(surface, self.font, chip.center, species, theme.BACKGROUND)
             if props.phase.get(species) == "aq":
                 pygame.draw.circle(surface, theme.TEXT, chip.center, 12, 1)
+            if species in props.size:
+                size = SIZE_NAMES[props.size[species]][0]
+                widgets.draw_text(surface, self.font, (chip.centerx, y + 20), size, theme.MUTED)
             x = chip.right
             if i < len(props.alpha):
                 a = props.alpha[i]
@@ -1430,7 +1485,7 @@ class PlayScene(Scene):
             surface,
             self.mid,
             self.continue_rect(),
-            self.result["button"],
+            "STOCKING THE STORE..." if self.run.dealing else self.result["button"],
             theme.KEY_ACTIVE if good else theme.KEY,
         )
         if self.result.get("alt"):

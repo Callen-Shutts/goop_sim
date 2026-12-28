@@ -3,7 +3,7 @@ order after them, a late raw material X, waste W); every run rolls its own react
 
 import math
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from goop_sim.sim.stream import Stream
 
@@ -93,6 +93,13 @@ FIRST_PRODUCT_MIN_ALPHA = 1.5  # contract 1's product is never right next to a h
 AQUEOUS_CHANCE = 0.3
 WASTE_AQUEOUS_CHANCE = 0.6
 
+# Traits: what makes a product awkward for a distillation column, so it needs another answer.
+TRAIT_CHANCE = 0.55  # each product after the first; every run has at least one
+BOILS_TOGETHER_LIMIT = 0.85  # the purest a column gets a product against the partner it boils with
+HEAT_LOSS = 0.12  # share of a heat-sensitive species each pass through a column turns into waste
+SMALL, MEDIUM, LARGE = 0, 1, 2  # molecule sizes, which is what a membrane sorts by
+SIZE_NAMES = ("SMALL", "MEDIUM", "LARGE")
+
 
 @dataclass(eq=False)
 class Properties:
@@ -100,11 +107,53 @@ class Properties:
 
     `ladder` is the boiling order, lightest first; `alpha[i]` is the relative volatility between
     `ladder[i]` and `ladder[i + 1]` (> 1; near 1 = hard to split by distillation). `phase` says
-    which liquid phase each species goes to in a decanter (aqueous or organic)."""
+    which liquid phase each species goes to in a decanter (aqueous or organic).
+
+    `size` is each species' molecule size, which a membrane sorts by. Two traits stop columns from
+    being the answer to everything: `boils_with` maps a product to the partner a column can't boil
+    it away from past BOILS_TOGETHER_LIMIT, and each pass through a column turns HEAT_LOSS of every
+    `heat_sensitive` species into `waste`."""
 
     ladder: list[str]
     alpha: list[float]
     phase: dict[str, str]
+    size: dict[str, int] = field(default_factory=dict)
+    boils_with: dict[str, str] = field(default_factory=dict)
+    heat_sensitive: list[str] = field(default_factory=list)
+    waste: str = WASTE
+
+    def __setstate__(self, state: dict) -> None:
+        """Runs saved before traits and sizes existed simply have none."""
+        self.__dict__.update({"size": {}, "boils_with": {}, "heat_sensitive": [], "waste": WASTE, **state})
+
+    def trait(self, species: str) -> str:
+        """The species' trait in plain words, or ''."""
+        if species in self.boils_with:
+            return f"BOILS WITH {self.boils_with[species]}"
+        return "HEAT-SENSITIVE" if species in self.heat_sensitive else ""
+
+    def cook(self, stream: Stream) -> Stream:
+        """What a column's heat does to `stream` before it separates."""
+        hurt = [s for s in self.heat_sensitive if stream.get(s, 0.0) > 0]
+        if not hurt:
+            return stream
+        out = stream.copy()
+        for s in hurt:
+            lost = HEAT_LOSS * out[s]
+            out[s] -= lost
+            out[self.waste] = out.get(self.waste, 0.0) + lost
+        return out
+
+    def carry_over(self, fed: Stream, top: Stream, bottom: Stream) -> None:
+        """Move each product's boiling partner back into the product's side of a column until the
+        product is no purer against it than BOILS_TOGETHER_LIMIT (or all of the partner is there)."""
+        for product, partner in self.boils_with.items():
+            if fed.get(product, 0.0) <= 0 or fed.get(partner, 0.0) <= 0:
+                continue
+            side, other = (top, bottom) if top[product] >= bottom[product] else (bottom, top)
+            tied = min(fed[partner], side[product] * (1 / BOILS_TOGETHER_LIMIT - 1))
+            if side[partner] < tied:
+                side[partner], other[partner] = tied, fed[partner] - tied
 
     def volatility(self) -> dict[str, float]:
         """ln relative volatility of each species against the heaviest (which is 0)."""
@@ -260,7 +309,8 @@ def generate_properties(rng: random.Random, chem: Chemistry) -> Properties:
     column can always make it. With CLOSE_PAIR_CHANCE, a later product gets a close-boiling
     partner ("always together"), always one the plant has another way around: one of its own
     reactants (react it away: excess co-reactant, high conversion) or a species in the other
-    phase (decant it).
+    phase (decant it). Then every species gets a molecule size and some later products a trait
+    (roll_traits).
     """
     species = chem.all_species
     phase = {
@@ -292,7 +342,28 @@ def generate_properties(rng: random.Random, chem: Chemistry) -> Properties:
             alpha[i] = CLOSE_ALPHA
         elif first in pair:
             alpha[i] = max(alpha[i], FIRST_PRODUCT_MIN_ALPHA)
-    return Properties(ladder, alpha, phase)
+    sizes = [(SMALL, MEDIUM, LARGE)[i % 3] for i in range(len(species))]  # some of each, always
+    rng.shuffle(sizes)
+    size = dict(zip(species, sizes))
+    props = Properties(ladder, alpha, phase, size, waste=chem.waste)
+    roll_traits(rng, chem, props, close or set())
+    return props
+
+
+def roll_traits(rng: random.Random, chem: Chemistry, props: Properties, close: set[str]) -> None:
+    """Give some of the later products (at least one) a trait. Never contract 1's, which has only
+    the dealt column to work with, and never two on one product. A product that already has a
+    close-boiling partner isn't given another one. The partner is one of the product's own
+    reactants, so running the other reactant in excess is one more way around it."""
+    later = chem.chain[1:]
+    if not later:
+        return
+    marked = [r for r in later if rng.random() < TRAIT_CHANCE] or [rng.choice(later)]
+    for reaction in marked:
+        if reaction.product not in close and rng.random() < 0.6:
+            props.boils_with[reaction.product] = rng.choice(sorted(reaction.reactants))
+        else:
+            props.heat_sensitive.append(reaction.product)
 
 
 def side_reaction_for(rng: random.Random, main: Reaction, waste: str) -> Reaction:

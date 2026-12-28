@@ -55,8 +55,8 @@ TYPES = [
     UpgradeType(
         "upgrade.debottleneck",
         "Debottleneck",
-        "Raise one reactor's, column's or decanter's rated flow.",
-        ("reactor", "column", "decanter"),
+        "Raise the rated flow of one reactor or separator.",
+        ("reactor", "column", "decanter", "crystalliser", "membrane"),
         (1.3, 1.5, 1.8),
         (200, 300, 430),
     ),

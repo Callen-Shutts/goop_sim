@@ -4,7 +4,17 @@ screen."""
 import pygame
 
 from goop_sim.run import collection
-from goop_sim.sim.equipment import Decanter, Mixer, Pump, Reactor, Separator, Splitter, Tank
+from goop_sim.sim.equipment import (
+    Crystalliser,
+    Decanter,
+    Membrane,
+    Mixer,
+    Pump,
+    Reactor,
+    Separator,
+    Splitter,
+    Tank,
+)
 from goop_sim.ui import theme, widgets
 
 CARD_W, CARD_H, GAP = 162, 186, 10
@@ -19,6 +29,8 @@ _ART = {
     "reactor": Reactor("R"),
     "column": Separator("C"),
     "decanter": Decanter("D"),
+    "crystalliser": Crystalliser("CR"),
+    "membrane": Membrane("MB"),
     "splitter": Splitter("S"),
     "mixer": Mixer("M", n_in=4),
 }

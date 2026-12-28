@@ -42,7 +42,7 @@ def rare_offer(run, key="pump.booster", rarity="rare"):
 def test_the_catalogue_is_every_card_that_can_really_be_rare():
     cards = collection.rare_cards()
     keys = [c.key for c in cards]
-    assert len(keys) == len(set(keys)) == 19
+    assert len(keys) == len(set(keys)) == 21
     assert "splitter.precision" not in keys and "upgrade.retray" in keys
     run = RunState(1)
     for card in cards:
@@ -192,6 +192,7 @@ def finish_contract(game, level):
     scene = PlayScene(game, run)
     game.change_scene(scene)
     scene.show_result("met")
+    run.settle_deal(wait=True)  # the store is stocked in the background
     return scene
 
 
@@ -222,6 +223,7 @@ def test_contract_10_wins_then_the_run_goes_on(game):
     assert game.scene.run.level == WIN_LEVEL + 1
     game.draw()
     game.scene.show_result("met")
+    game.scene.run.settle_deal(wait=True)
     game.scene.on_continue()
     assert isinstance(game.scene, StoreScene)  # won once, not every contract
 

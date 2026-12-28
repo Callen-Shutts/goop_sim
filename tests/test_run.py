@@ -417,8 +417,8 @@ def test_contract_purities_are_capped_to_what_the_plant_can_reach():
         assert solver.first_unmet(run.owned, run.chem, run.contract) is None  # contract 1: the hand is enough
         run.complete_contract()
         run.settle_feed(wait=True)
-        rails = run.rails()
-        assert solver.first_unmet(rails, run.chem, run.next_contract) is None  # with the NEEDED offers
+        for plant in run.rails():  # with the NEEDED offers, whichever of a pair you buy
+            assert solver.first_unmet(plant, run.chem, run.next_contract) is None
         assert all(o.purity >= solver.MIN_PURITY for o in run.next_contract.orders)
 
 
@@ -431,3 +431,26 @@ def test_steam_is_charged_at_payout_and_carried_over_restarts():
     assert pay.steam_fee == pytest.approx(1000 * STEAM_FEE)
     run.restart()
     assert run.steam_total == pytest.approx(1000)
+
+
+def test_a_spec_only_a_wasteful_plant_reaches_gets_easier_instead_of_tiny(monkeypatch):
+    """Smaller orders don't help when filling the reactors is what needs the feed."""
+    from goop_sim.content import solver
+
+    run = RunState(seed=3)
+    contract = run.contract
+    asked = [(o.quantity_gal, o.purity) for o in contract.orders]
+    eased = asked[0][1] - 0.02
+
+    def measure(owned, chem, c, caps, cancel=None):
+        return None if c.orders[0].purity > eased else Stream({"A": 1.0})
+
+    monkeypatch.setattr(solver, "measure_feed", measure)
+    monkeypatch.setattr(solver, "feed_required", lambda *a: Stream({"A": 1e6}))
+    assert run._workable_need(contract, run.owned, {"A": 100.0}, None) == {"A": 1.0}
+    for order, (quantity, purity) in zip(contract.orders, asked):
+        assert order.quantity_gal == quantity
+        assert order.purity == pytest.approx(purity - 0.04)
+    monkeypatch.setattr(solver, "feed_required", lambda *a: None)  # purity out of reach: not our problem
+    contract.orders[0].purity = 0.99
+    assert run._workable_need(contract, run.owned, {"A": 100.0}, None) is None

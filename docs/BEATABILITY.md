@@ -28,7 +28,8 @@ free reactor. Before each contract:
 4. `solver.run` pushes the contract's whole feed through `Network.step` (real holdup, real
    per-stream grading at the outlets). The contract is beaten only if every order is delivered.
 
-The solver's plant is deliberately plain: no recycles, no tanks, at most 3 columns per product.
+The solver's plant is deliberately plain: no recycles, no tanks, at most 3 separators
+per product, and at most one crystalliser, always last.
 It is a lower bound. A player can always do at least this well.
 
 ## How the game keeps its side of the deal
@@ -37,6 +38,12 @@ It is a lower bound. A player can always do at least this well.
   reactor + fixes so far, the next store slot is a fixing column. It is built against what is
   actually left in that product's stream: reactants, species carried over from upstream, waste.
   It is the cheapest that makes the solver succeed, commons first.
+- **Either of two.** A fix can come with a second card that does the same job another way. Each is
+  checked on its own, the feed is sized for both plants, and the runs below buy one or the other in
+  turn (`(seed + level) % 2`).
+- **Traits.** The solver plays by them: a column in its designs cooks heat-sensitive species and can't
+  part a product from its boiling partner past 85%. `tests/test_tricky_products.py` checks its quick
+  version of every unit against the real one.
 - **Robust designs only.** A design's purity is its worst with the mixing ratio one splitter step
   (5%) off either way, and it must clear the spec by 2 points. Nothing depends on a ratio a person
   can't set.
@@ -50,6 +57,15 @@ It is a lower bound. A player can always do at least this well.
   feed already at 10x that the confirming measurement still finds short (2026-11-30: seed
   160's contract 8 needed about 20,600 gal of X against an 11,700 cap and used to be
   accepted as it was).
+- **Specs only a wasteful design reaches** (2026-12-28). Near its limit a purity can need a design whose
+  reactors take more feed to fill than the 10x cap allows, however small the orders are. The orders
+  then keep their size and every purity drops 4 points, up to three times, until the feed fits.
+- **Crystals with room to spare** (2026-12-28). The first 300-run check with crystallisers had four
+  runs stuck. Their designs fed a crystalliser barely over 60%, where a hair's change in the feed
+  stops the crystals or a few gallons cost thousands. A design now only counts on crystals from a
+  stream 5 points richer than that (`purify.RICH_MARGIN`).
+- **A second early backstop** (2026-12-28). If the one backstop before contracts 2 and 3 leaves an
+  order under 55%, the store may lean on two (`store.POOR_PURITY`). Purities are never capped below 25%.
 - **Chemistry.** A two-species feed is shipped near reaction 1's stoichiometric ratio, and both
   species react, so nothing in the feed is inert or in big excess.
 
@@ -83,6 +99,9 @@ After weaker columns, connected reactions, by-products and blended feeds (2026-1
 (seeds 300-599) beat all 8 contracts, with 0.5-1.1 NEEDED buys per store. The first report (seeds
 0-299) had one miss, seed 200's contract 3: two near-equal designs drew A and B in different ratios,
 and every sizing round preferred the other one. `ensure_feed` now never gives back feed between rounds.
+
+After product traits, crystallisers and membranes (2026-12-28): 300/300 runs (seeds 0-299) beat all 8
+contracts, buying one card of a pair or the other in turn.
 
 ## What the first run found
 

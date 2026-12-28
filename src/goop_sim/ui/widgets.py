@@ -6,10 +6,14 @@ import math
 import pygame
 
 from goop_sim.content.archetypes import archetype_of, kind_of
+from goop_sim.sim.chemistry import BOILS_TOGETHER_LIMIT, HEAT_LOSS, SIZE_NAMES
 from goop_sim.sim.equipment import (
+    OPENINGS,
+    Crystalliser,
     Decanter,
     Equipment,
     Feed,
+    Membrane,
     Mixer,
     Outlet,
     Pump,
@@ -224,13 +228,24 @@ def draw_hop(surface, arc, color, highlight=False):
     pygame.draw.lines(surface, color or theme.PIPE_EMPTY, False, arc, 6)
 
 
+def outlet_names(eq: Equipment) -> tuple[str, str]:
+    """What a separator's or splitter's two outlets are called."""
+    if isinstance(eq, Decanter):
+        return "ORG", "AQ"
+    if isinstance(eq, Crystalliser):
+        return "CRYSTALS", "LIQUID"
+    if isinstance(eq, Membrane):
+        return "PASSED", "HELD"
+    return "TOP", "BTM"
+
+
 def pipe_details(pipe, dt: float, running: bool) -> list[str]:
     """Tooltip for a pipe: where it runs, flow, and composition of what it carried last step."""
 
     def end(port):
         eq = port.equipment
         if port.kind == "out" and isinstance(eq, (Separator, Splitter)):
-            return f"{eq.name} {'TOP' if port.index == 0 else 'BTM'}"
+            return f"{eq.name} {outlet_names(eq)[port.index]}"
         return eq.name
 
     lines = [f"PIPE {end(pipe.out)} -> {end(pipe.into)}"]
@@ -261,6 +276,45 @@ def _tag_points(rect):
         (rect.right - tip, rect.bottom),
         rect.bottomleft,
     ]
+
+
+def _draw_crystalliser(surface, rect):
+    """A jacketed tank with a cone bottom and crystals growing in it."""
+    cone = rect.height // 3
+    tank = pygame.Rect(rect.x, rect.y, rect.width, rect.height - cone)
+    tip = max(3, rect.width // 8)
+    shape = [
+        (tank.x + 2, tank.bottom - 4),
+        (tank.right - 3, tank.bottom - 4),
+        (rect.centerx + tip, rect.bottom - 1),
+        (rect.centerx - tip, rect.bottom - 1),
+    ]
+    pygame.draw.polygon(surface, theme.VESSEL_DARK, shape)
+    pygame.draw.polygon(surface, theme.OUTLINE, shape, 1)
+    draw_vessel(surface, tank, max(4, rect.width // 8))
+    for fx, fy, size in ((0.3, 0.36, 0.13), (0.64, 0.28, 0.1), (0.52, 0.52, 0.16)):
+        c = (rect.x + round(rect.width * fx), rect.y + round(rect.height * fy))
+        r = max(2, round(rect.width * size))
+        for angle in (0, 60, 120):
+            dx, dy = r * math.cos(math.radians(angle)), r * math.sin(math.radians(angle))
+            ends = (c[0] - dx, c[1] - dy), (c[0] + dx, c[1] + dy)
+            pygame.draw.line(surface, theme.ICE, *ends, 2 if r > 5 else 1)
+
+
+def _draw_membrane(surface, rect):
+    """A flat module: the sieve is a dashed diagonal from the inlet end to the outlets."""
+    draw_vessel(surface, rect, max(3, rect.height // 5))
+    inner = rect.inflate(-rect.width // 6, -rect.height // 4)
+    dashes = 7
+    for i in range(dashes):
+        a, b = i / dashes, (i + 0.55) / dashes
+        pygame.draw.line(
+            surface,
+            theme.ICE,
+            (inner.x + inner.width * a, inner.bottom - inner.height * a),
+            (inner.x + inner.width * b, inner.bottom - inner.height * b),
+            3 if rect.height > 24 else 2,
+        )
 
 
 def draw_body(surface, eq: Equipment, rect: pygame.Rect, font=None):  # noqa: C901 - complexity debt, see CONTRIBUTING.md
@@ -354,6 +408,10 @@ def draw_body(surface, eq: Equipment, rect: pygame.Rect, font=None):  # noqa: C9
         weir = pygame.Rect(0, 0, 3, rect.height // 2)
         weir.midbottom = (rect.x + rect.width * 2 // 3, rect.bottom - 3)
         pygame.draw.rect(surface, theme.VESSEL_DARK, weir)
+    elif isinstance(eq, Crystalliser):
+        _draw_crystalliser(surface, rect)
+    elif isinstance(eq, Membrane):
+        _draw_membrane(surface, rect)
     elif isinstance(eq, Separator):
         draw_vessel(surface, rect, rect.width // 2)
         gap = max(4, rect.height // 11)
@@ -442,9 +500,20 @@ def draw_equipment(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
             )
         elif isinstance(eq, Decanter):
             draw_value_box(surface, font, (rect.centerx, rect.bottom + 32), "ORG/AQ", theme.TAG_TEXT)
+        elif isinstance(eq, Membrane):
+            draw_value_box(
+                surface, font, (rect.centerx, rect.bottom + 32), f"OPEN {opening_text(eq)}", theme.TAG_TEXT
+            )
+        elif isinstance(eq, Crystalliser):
+            draw_value_box(
+                surface,
+                font,
+                (rect.centerx, rect.bottom + 32),
+                f">{eq.freeze_from:.0%} FREEZES",
+                theme.TAG_TEXT,
+            )
         if ports:
-            labels = (("ORG", -13), ("AQ", 13)) if isinstance(eq, Decanter) else (("TOP", -13), ("BTM", 13))
-            for i, (text, dy) in enumerate(labels):
+            for i, (text, dy) in enumerate(zip(outlet_names(eq), (-13, 13))):
                 x, y = port_pos(Port(eq, "out", i), pos)
                 draw_text(surface, font, (x + 6, y + dy), text, theme.MUTED, "midleft")
     elif isinstance(eq, Splitter):
@@ -531,6 +600,10 @@ def describe(eq: Equipment) -> str:
         return f"{eq.reaction.label} {eq.conversion:.0%}{side} <{eq.rated_gpm:.0f}"
     if isinstance(eq, Decanter):
         return f"DECANTER {1 - eq.leak:.0%} BY PHASE <{eq.rated_gpm:.0f}"
+    if isinstance(eq, Crystalliser):
+        return f"CRYSTALLISER {eq.crystal_purity:.1%} <{eq.rated_gpm:.0f}"
+    if isinstance(eq, Membrane):
+        return f"MEMBRANE BY SIZE <{eq.rated_gpm:.0f}"
     if isinstance(eq, Separator) and eq.distills:
         return f"COLUMN {eq.stages:.0f} STAGES <{eq.rated_gpm:.0f}"
     if isinstance(eq, Separator):
@@ -541,6 +614,36 @@ def describe(eq: Equipment) -> str:
     if isinstance(eq, Mixer):
         return f"MIXER {eq.n_in}>1"
     return ""
+
+
+def opening_text(eq: Membrane) -> str:
+    return f"{eq.opening + 1}/{len(OPENINGS)}"
+
+
+def sizes_line(props) -> str:
+    """Which species are small, medium and large: "S: A C  M: B  L: D W"."""
+    groups = [
+        (name[0], [s for s in props.ladder if props.size.get(s) == i]) for i, name in enumerate(SIZE_NAMES)
+    ]
+    return "  ".join(f"{letter}: {' '.join(some) or '-'}" for letter, some in groups)
+
+
+def trait_note(props, species: str) -> str:
+    """What makes this product awkward for a column, and by how much; '' for an ordinary one."""
+    if props is None or not props.trait(species):
+        return ""
+    if species in props.boils_with:
+        return f"{species} {props.trait(species)}: {BOILS_TOGETHER_LIMIT:.0%} MAX BY COLUMN"
+    return f"{species} {props.trait(species)}: -{HEAT_LOSS:.0%} PER COLUMN"
+
+
+def crystalliser_lines(eq: Crystalliser) -> list[str]:
+    return [
+        "FREEZES THE MAIN SPECIES",
+        f"FEED IT OVER {eq.freeze_from:.0%} PURE",
+        f"CRYSTALS: {eq.crystal_purity:.1%} PURE",
+        "LIQUID: SEND IT ROUND",
+    ]
 
 
 def composition_lines(stream: Stream) -> list[str]:
@@ -597,7 +700,14 @@ def _details(eq: Equipment) -> list[str]:  # noqa: C901 - complexity debt, see C
     if isinstance(eq, Separator):
         order = eq.props.ladder if eq.props is not None else list(eq.top)
         items = [f"{s}{eq.top[s]:4.0%}" for s in order if s in eq.top]
-        if isinstance(eq, Decanter):
+        if isinstance(eq, Crystalliser):
+            lines = [f"{eq.name}  CRYSTALLISER", *crystalliser_lines(eq)]
+            items = []
+        elif isinstance(eq, Membrane):
+            lines = [f"{eq.name}  MEMBRANE  OPEN {opening_text(eq)}", "BY SIZE: SMALL PASSES, LARGE HELD"]
+            lines += [sizes_line(eq.props)] if eq.props is not None and eq.props.size else []
+            lines.append("SHARE THAT PASSES:")
+        elif isinstance(eq, Decanter):
             lines = [f"{eq.name}  DECANTER", "BY PHASE: ORGANIC UP, AQUEOUS DOWN", "SHARE SENT TO TOP (ORG):"]
         elif eq.distills:
             light, heavy = eq.keys
@@ -611,8 +721,10 @@ def _details(eq: Equipment) -> list[str]:  # noqa: C901 - complexity debt, see C
         lines += [" " + "  ".join(items[i : i + 3]) for i in range(0, len(items), 3)]
         lines.append(f"CAPACITY {eq.capacity_gpm:.0f} GPM")
         if eq.load_gpm > eq.capacity_gpm + 0.5:
-            lines.append("FLOODING: splits smearing")
+            lines.append("FLOODING: splits smearing" if eq.distills else "OVERLOADED: splits smearing")
         lines.append("Over capacity: sloppier split")
+        if eq.distills:
+            lines += [note for s in eq.props.ladder if (note := trait_note(eq.props, s))]
         return lines
     if isinstance(eq, Splitter):
         return [
@@ -655,6 +767,8 @@ KIND_TITLES = {
     "reactor": "REACTOR",
     "column": "COLUMN",
     "decanter": "DECANTER",
+    "crystalliser": "CRYSTALLISER",
+    "membrane": "MEMBRANE",
     "splitter": "SPLITTER",
     "mixer": "MIXER",
 }
@@ -701,6 +815,10 @@ def card_stat(eq: Equipment) -> str:
         return f"{eq.conversion:.0%} CONV{side}"
     if isinstance(eq, Decanter):
         return f"{1 - eq.leak:.0%} SPLIT"
+    if isinstance(eq, Crystalliser):
+        return f"{eq.crystal_purity:.1%} PURE"
+    if isinstance(eq, Membrane):
+        return "BY SIZE"
     if isinstance(eq, Separator) and eq.distills:
         return f"{eq.stages:.0f} STAGES"
     if isinstance(eq, Separator):

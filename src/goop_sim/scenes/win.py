@@ -16,6 +16,7 @@ class WinScene(Scene):
     def __init__(self, game, run):
         super().__init__(game)
         self.run = run
+        run.settle_deal(wait=True)  # MAIN MENU saves the run, store and all
         self.fonts = Fonts()
         saved = collection.record(run)
         self.choices = saved.win_choices(run)

@@ -314,7 +314,9 @@ class Game:
             return
         self.scene.update(dt)
         self.since_autosave += dt
-        if self.since_autosave >= settings.AUTOSAVE_SECONDS:
+        # A store being stocked would have to be waited for: save as soon as it is ready instead.
+        busy = getattr(getattr(self.scene, "run", None), "dealing", False)
+        if self.since_autosave >= settings.AUTOSAVE_SECONDS and not busy:
             self.since_autosave = 0.0
             self.autosave()
 

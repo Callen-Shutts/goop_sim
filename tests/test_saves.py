@@ -1,11 +1,12 @@
 import pickle
+from pathlib import Path
 
 import pytest
 
 from goop_sim import prefs
 from goop_sim.run import saves
 from goop_sim.run.state import RunState
-from goop_sim.sim.equipment import Pump, Reactor
+from goop_sim.sim.equipment import Membrane, Pump, Reactor
 from goop_sim.sim.network import Port
 
 
@@ -187,3 +188,23 @@ def test_old_saves_get_volume_keeping_reactions():
     reactor = next(eq for eq in loaded.net.equipment if isinstance(eq, Reactor))
     assert reactor.reaction is loaded.chem.chain[0]  # the plant's reactors share the fixed reactions
     assert reactor.reaction.products == {next(iter(reactor.reaction.products)): 2}
+
+
+def test_a_save_from_before_traits_still_loads_and_plays_on():
+    """tests/fixtures/run-save-v3.bin: seed 7 in the store after contract 1, written by 0.2.0a5."""
+    target = saves.path_of("slot1")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes((Path(__file__).parent / "fixtures" / "run-save-v3.bin").read_bytes())
+    assert saves.read_meta("slot1").ok
+    run, scene = saves.load("slot1")
+    assert scene["scene"] == "store" and run.seed == 7
+    props = run.chem.props
+    assert not props.size and not props.boils_with and not props.heat_sensitive
+    run.money = 100_000
+    for _ in range(2):  # its stores never sell a membrane: there are no sizes to sort by
+        run.reroll()
+        assert not any(isinstance(o.item, Membrane) for o in run.offers)
+    level = run.level
+    run.advance(run.grant)
+    run.complete_contract()
+    assert run.level == level + 1 and run.next_contract is not None

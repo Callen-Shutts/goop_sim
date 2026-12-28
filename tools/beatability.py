@@ -28,6 +28,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from goop_sim.content import solver
+from goop_sim.content.store import fix_routes
 from goop_sim.run.state import RunState
 
 LEVELS = 8
@@ -100,7 +101,8 @@ def rails(seed: int, levels: int = LEVELS, dt: float = DT, stop_at_failure: bool
         if not res.ok and stop_at_failure:
             break
         run.complete_contract()
-        needed = [o for o in run.offers if o.needed]
+        routes = fix_routes(run.offers)  # where two cards do the same job, the seed picks one
+        needed = routes[(seed + level) % len(routes)]
         for offer in needed:
             run.buy(offer)
         bought = len(needed)

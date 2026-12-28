@@ -14,7 +14,11 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-SAVE_VERSION = 3  # 3: one inlet per raw material, bought feeds. 2: distillation columns, decanters, steam. Bump whenever a change to run/, content/ or sim/ changes what a RunState holds
+# Bump whenever a change to run/, content/ or sim/ changes what a RunState holds. 4: product traits,
+# molecule sizes, crystallisers and membranes. 3: one inlet per raw material, bought feeds. 2:
+# distillation columns, decanters, steam.
+SAVE_VERSION = 4
+STILL_LOADS = (3,)  # older versions whose runs load as they are: what they lack has defaults
 MAGIC = "goop_sim save"
 AUTOSAVE = "autosave"
 MANUAL = ("slot1", "slot2", "slot3")
@@ -136,7 +140,7 @@ def read_meta(slot: str) -> SlotInfo:
     try:
         with open(path, "rb") as f:
             header = _header(f)
-        if header.get("version") != SAVE_VERSION:
+        if header.get("version") not in (SAVE_VERSION, *STILL_LOADS):
             return SlotInfo(slot, "incompatible")
         return SlotInfo(slot, "ok", **header["meta"])
     except Exception:
@@ -161,7 +165,7 @@ def load(slot: str):
     try:
         with open(path, "rb") as f:
             header = _header(f)
-            if header.get("version") != SAVE_VERSION:
+            if header.get("version") not in (SAVE_VERSION, *STILL_LOADS):
                 raise SaveError(f"{LABELS[slot]} is from another version of the game")
             payload = pickle.load(f)
     except SaveError:
