@@ -249,7 +249,9 @@ class Reactor(Equipment):
             for s, c in side.products.items():
                 nu_s[s] = nu_s.get(s, 0.0) + c
         s_in = next(iter(side.reactants)) if side and b > 0 else None
-        species = set(inflow) | set(nu_m) | set(nu_s)
+        species = dict.fromkeys(
+            (*inflow, *nu_m, *nu_s)
+        )  # not a set: its order changes from one launch to the next
         flow_out = q
         out: dict = {}
         for _ in range(60):
