@@ -29,6 +29,8 @@ REROLL_COST = 50
 REROLL_STEP = 25  # each reroll in the same store costs this much more
 FEED_HEADROOM = 1.15  # a contract's feed covers the solver's measured need by this much
 MIN_ORDER_GAL = 20  # orders too costly for any feed top-up shrink, but not below this
+EASE_ROUNDS = 4  # tries, each with every purity lower by EASE_PURITY, before giving up on sizing the feed
+EASE_PURITY = 0.04
 FEED_TOPUP_MAX = 10.0  # the feed for a contract can be raised up to this many times its rolled size
 FEED_ROUNDS = (
     4  # sizing rounds: each confirms its feed by measuring with it (a capped, short feed shrinks the orders)
@@ -231,17 +233,7 @@ class RunState:
         if keep:
             scale = {s: contract.feeds[s].total() / st.total() for s, st in rolled.items()}
         for _round in range(FEED_ROUNDS):
-            need = solver.measure_feed(owned, self.chem, contract, caps, cancel=cancel)
-            for _ in range(4):
-                if need is not None or cancelled():
-                    break
-                estimate = solver.feed_required(owned, self.chem, contract)
-                if estimate is None or all(o.quantity_gal <= MIN_ORDER_GAL for o in contract.orders):
-                    return  # purity is out of reach: the store's NEEDED offers are for that
-                shrink = min([0.8] + [0.8 * caps[s] / v for s, v in estimate.items() if v > 0])
-                for o in contract.orders:
-                    o.quantity_gal = max(MIN_ORDER_GAL, round(o.quantity_gal * shrink, -1))
-                need = solver.measure_feed(owned, self.chem, contract, caps, cancel=cancel)
+            need = self._workable_need(contract, owned, caps, cancel)
             if need is None or cancelled():
                 return
             # Each raw feed on its own: a plant draws them in its own ratio, not the rolled one.
@@ -274,6 +266,33 @@ class RunState:
                 for o in contract.orders:
                     o.quantity_gal = max(MIN_ORDER_GAL, round(o.quantity_gal * shrink, -1))
 
+    def _workable_need(self, contract, owned, caps, cancel) -> Stream | None:
+        """What `owned` draws of each raw feed for the contract, made easier until that fits in
+        `caps`: smaller orders first. If even the smallest don't fit, filling the reactors is what
+        costs so much (a spec only a wasteful design reaches), so the original orders come back at a
+        lower purity, which opens up thriftier designs. None if nothing helps."""
+        asked = [o.quantity_gal for o in contract.orders]
+        for _ease in range(EASE_ROUNDS):
+            need = solver.measure_feed(owned, self.chem, contract, caps, cancel=cancel)
+            for _ in range(4):
+                if need is not None or (cancel is not None and cancel.is_set()):
+                    return need
+                estimate = solver.feed_required(owned, self.chem, contract)
+                if estimate is None:
+                    return None  # purity is out of reach: the store's NEEDED offers are for that
+                if all(o.quantity_gal <= MIN_ORDER_GAL for o in contract.orders):
+                    break
+                shrink = min([0.8] + [0.8 * caps[s] / v for s, v in estimate.items() if v > 0])
+                for o in contract.orders:
+                    o.quantity_gal = max(MIN_ORDER_GAL, round(o.quantity_gal * shrink, -1))
+                need = solver.measure_feed(owned, self.chem, contract, caps, cancel=cancel)
+            if need is not None:
+                return need
+            for o, quantity in zip(contract.orders, asked):
+                o.quantity_gal = quantity
+                o.purity = max(solver.MIN_PURITY, round(o.purity - EASE_PURITY, 2))
+        return None
+
     def schedule_feed(self) -> None:
         """Size the next contract's feed (ensure_feed) in a background thread, so opening the
         store or rerolling doesn't freeze the game. It works on a copy of the contract; the result
@@ -296,7 +315,11 @@ class RunState:
             try:
                 # Enough feed whichever way you fix the plant: each size only adds to the last.
                 for i, owned in enumerate(plants):
+                    asked = [(o.quantity_gal, o.purity) for o in work.orders]
                     self.ensure_feed(work, owned, cancel=job["cancel"], keep=i > 0)
+                    if i > 0 and asked != [(o.quantity_gal, o.purity) for o in work.orders]:
+                        # Easier orders can mean another design, so the first plant is checked again.
+                        self.ensure_feed(work, plants[0], cancel=job["cancel"], keep=True)
             finally:
                 job["done"].set()
 

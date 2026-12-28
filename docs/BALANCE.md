@@ -210,7 +210,7 @@ is to design. If playtests say money is too loose, lower `BASE_PAY` or `BONUS_PA
 ## After tricky products, crystallisers and membranes (2026-12-28)
 
 Product traits that columns can't beat, two new separators, and a choice of two NEEDED cards. Same
-economy constants. The player buys the first card of a pair (the cheaper fix). A small sample, 24
+economy constants. The player buys the first card of a pair (usually the cheaper). A small sample, 24
 runs per player type, because the solver has more designs to try and the simulator is slower:
 
 | | fail before #6 | fail before #9 | avg contracts done |

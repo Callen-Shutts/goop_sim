@@ -57,6 +57,9 @@ It is a lower bound. A player can always do at least this well.
   feed already at 10x that the confirming measurement still finds short (2026-11-30: seed
   160's contract 8 needed about 20,600 gal of X against an 11,700 cap and used to be
   accepted as it was).
+- **Specs only a wasteful design reaches** (2026-12-28). Near its limit a purity can need a design whose
+  reactors take more feed to fill than the 10x cap allows, however small the orders are. The orders
+  then keep their size and every purity drops 4 points, up to three times, until the feed fits.
 - **Chemistry.** A two-species feed is shipped near reaction 1's stoichiometric ratio, and both
   species react, so nothing in the feed is inert or in big excess.
 
