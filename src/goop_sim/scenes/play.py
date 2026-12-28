@@ -509,7 +509,7 @@ class PlayScene(Scene):
                 pay = run.complete_bonus()
                 title, button = "BONUS CONTRACT COMPLETE", "BACK TO STORE"
             else:
-                pay = run.complete_contract()
+                pay = run.complete_contract(wait=False)  # stocked while you read the payout
                 title, button = f"CONTRACT {run.level} COMPLETE", "GO TO STORE"
             lines = [
                 "BASE PAY".ljust(32) + f"${pay.base:>7,.0f}",
@@ -592,6 +592,8 @@ class PlayScene(Scene):
             scene = StoreScene(self.game, self.run)
             scene.guide = Guide(scene)
             self.game.change_scene(scene)
+        elif self.run.dealing:
+            self.result["leaving"] = True  # the store opens by itself once it is stocked
         elif self.result["kind"] in ("met", "bonus_failed"):
             from goop_sim.scenes.store import StoreScene
 
@@ -814,6 +816,9 @@ class PlayScene(Scene):
             self.toast = (text, ok, left - dt)
         if self.guide is not None:
             self.guide.update(dt)
+        if self.result and self.result.get("leaving") and not self.run.dealing:
+            self.on_continue()
+            return
         if self.result or not self.running:
             return
         sim_dt = dt * SIM_SPEED * self.speed
@@ -1471,7 +1476,7 @@ class PlayScene(Scene):
             surface,
             self.mid,
             self.continue_rect(),
-            self.result["button"],
+            "STOCKING THE STORE..." if self.run.dealing else self.result["button"],
             theme.KEY_ACTIVE if good else theme.KEY,
         )
         if self.result.get("alt"):

@@ -70,6 +70,8 @@ class StoreScene(Scene):
     def __init__(self, game, run: RunState):
         super().__init__(game)
         self.run = run
+        run.settle_deal(wait=True)
+        self.restocking = False  # a reroll's new cards are being found in the background
         self.small = pygame.font.SysFont("consolas", 11)
         self.font = pygame.font.SysFont("consolas", 13)
         self.mid = pygame.font.SysFont("consolas", 15, bold=True)
@@ -93,6 +95,13 @@ class StoreScene(Scene):
     def update(self, dt: float) -> None:
         if self.guide is not None:
             self.guide.update(dt)
+        if self.restocking:
+            if not self.run.settle_deal():
+                return
+            self.restocking = False
+            kept = next((o for o in self.run.offers if o.locked), None)
+            self.say("New stock." + (f" Kept {kept.title}." if kept else ""))
+            self.saved()
         self.run.settle_feed()  # the next contract's feed is sized in the background
         self.run.settle_bonus()  # and so is the bonus contract's
 
@@ -175,7 +184,7 @@ class StoreScene(Scene):
         elif event.type == pygame.KEYDOWN:
             if event.key == pygame.K_ESCAPE:
                 self.cancel()
-            elif event.key == pygame.K_RETURN and not self.picking:
+            elif event.key == pygame.K_RETURN and not self.picking and not self.restocking:
                 self.leave()
 
     def cancel(self) -> bool:
@@ -200,6 +209,10 @@ class StoreScene(Scene):
         return pygame.Rect(20, H - 52, 140, 42)
 
     def on_click(self, pos):  # noqa: C901 - complexity debt, see CONTRIBUTING.md
+        if self.restocking:  # the cards on show are about to go
+            if self.menu_rect().collidepoint(pos):
+                self.game.open_menu()
+            return
         if self.picking:
             for k, eq in enumerate(self.run.targets(self.picking)):
                 if self.pick_row(k).collidepoint(pos):
@@ -237,10 +250,9 @@ class StoreScene(Scene):
         if self.reroll_rect().collidepoint(pos) and self.run.tutorial:
             self.say("Rerolls are off in the tutorial.", ok=False)
         elif self.reroll_rect().collidepoint(pos):
-            if self.run.reroll():
-                kept = next((o for o in self.run.offers if o.locked), None)
-                self.say("New stock." + (f" Kept {kept.title}." if kept else ""))
-                self.saved()
+            if self.run.reroll(wait=False):
+                self.restocking = True
+                self.say("Finding new stock...")
             else:
                 self.say("Not enough money to reroll.", ok=False)
         elif self.continue_rect().collidepoint(pos):
@@ -345,6 +357,8 @@ class StoreScene(Scene):
         can_reroll = run.money >= run.reroll_cost
         locked = any(o.locked for o in run.offers)
         label = f"REROLL  ${run.reroll_cost}" + ("  (KEEPS LOCKED)" if locked else "")
+        if self.restocking:
+            label, can_reroll = "FINDING NEW STOCK...", False
         widgets.draw_button(
             surface, self.mid, self.reroll_rect(), label, theme.KEY if can_reroll else theme.KEY_DISABLED
         )

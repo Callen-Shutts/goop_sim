@@ -86,6 +86,7 @@ class RunState:
         self.bonus_payout: Payout | None = None
         self.in_bonus = False
         self._bonus_job: dict | None = None
+        self._deal_job: dict | None = None  # the store being stocked in the background (see _deal)
 
     def _deal_first(self) -> None:
         """Roll contract 1 and make sure the dealt hand can beat it, then start it."""
@@ -110,7 +111,9 @@ class RunState:
     # -- saving -----------------------------------------------------------
 
     def __getstate__(self) -> dict:
-        """Pickle everything but the background feed-sizing job (a thread); resume() restarts it."""
+        """Pickle everything but the background feed-sizing job (a thread); resume() restarts it. A
+        store still being stocked is waited for: half a store can't be saved."""
+        self.settle_deal(wait=True)
         state = dict(self.__dict__)
         state["_feed_job"] = None
         state["_bonus_job"] = None
@@ -125,6 +128,7 @@ class RunState:
             ("bonus_payout", None),
             ("in_bonus", False),
             ("_bonus_job", None),
+            ("_deal_job", None),
             ("tutorial", False),
         ):
             self.__dict__.setdefault(key, value)
@@ -408,13 +412,52 @@ class RunState:
         self.earned += change
         return payout
 
-    def complete_contract(self) -> Payout:
-        """Pay out the met contract and stock the store. Call once per contract."""
+    def complete_contract(self, wait: bool = True) -> Payout:
+        """Pay out the met contract and stock the store. Call once per contract. Without `wait` the
+        store is stocked in the background: see `dealing`."""
         payout = self._bank()
         self.last_payout = payout
         self.reroll_cost = REROLL_COST
-        self.deal_next()
+        self._deal(self.deal_next, wait)
         return payout
+
+    def _deal(self, stock, wait: bool) -> None:
+        """Run `stock` (it fills the store), in a background thread unless `wait`: with a big plant
+        it can take many seconds. Until settle_deal says it is done, leave the run alone."""
+        if wait:
+            stock()
+            return
+        job: dict = {"done": threading.Event(), "error": None}
+
+        def work():
+            try:
+                stock()
+            except Exception as exc:  # raised again by settle_deal, on the caller's thread
+                job["error"] = exc
+            finally:
+                job["done"].set()
+
+        self._deal_job = job
+        threading.Thread(target=work, daemon=True).start()
+
+    @property
+    def dealing(self) -> bool:
+        """The store is still being stocked in the background."""
+        return self._deal_job is not None and not self._deal_job["done"].is_set()
+
+    def settle_deal(self, wait: bool = False) -> bool:
+        """True once a store stocked in the background is ready (at once if none is)."""
+        job = self._deal_job
+        if job is None:
+            return True
+        if wait:
+            job["done"].wait()
+        if not job["done"].is_set():
+            return False
+        self._deal_job = None
+        if job["error"] is not None:
+            raise job["error"]
+        return True
 
     def deal_next(self) -> None:
         """Roll the next contract, its free units and the store. Orders the plant couldn't reach
@@ -591,12 +634,17 @@ class RunState:
             o.locked = False
         offer.locked = not was
 
-    def reroll(self) -> bool:
-        """New stock in every slot except the locked one. Costs more each time per visit."""
+    def reroll(self, wait: bool = True) -> bool:
+        """New stock in every slot except the locked one. Costs more each time per visit. Without
+        `wait` the new cards are found in the background: see `dealing`."""
         if self.reroll_cost > self.money:
             return False
         self.money -= self.reroll_cost
         self.reroll_cost += REROLL_STEP
+        self._deal(self._restock, wait)
+        return True
+
+    def _restock(self) -> None:
         self.offers = reroll_offers(
             self.offers,
             self.rng,
@@ -608,7 +656,6 @@ class RunState:
             self.kit,
         )
         self.schedule_feed()
-        return True
 
     def sell_price(self, eq: Equipment) -> int:
         return sell_price(eq)

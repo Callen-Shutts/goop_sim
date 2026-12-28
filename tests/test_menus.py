@@ -159,12 +159,15 @@ def test_a_paid_contract_saves_as_the_store_and_loads_there(game):
 def test_store_purchases_autosave(game):
     new_game(game, "3")
     game.scene.show_result("met")
+    game.run_state.settle_deal(wait=True)
     game.scene.on_continue()
     shop = game.scene
     assert isinstance(shop, StoreScene)
     shop.run.money = 10**6
     shop.run.settle_feed(wait=True)
     click(game, shop.reroll_rect().center)
+    shop.run.settle_deal(wait=True)
+    frame(game)  # the new cards go up, and are saved
     loaded, _ = saves.load(saves.AUTOSAVE)
     assert loaded.reroll_cost == shop.run.reroll_cost
     assert [o.title for o in loaded.offers] == [o.title for o in shop.run.offers]

@@ -31,6 +31,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cached_property, partial
+from typing import NamedTuple
 
 from goop_sim.content.purify import Purifier, Step
 from goop_sim.sim.equipment import (
@@ -263,10 +264,27 @@ def _finishers(free, product: str) -> list[Step]:
     return [Step(c, True, None, c.top, product) for c in units[:MAX_FINISHERS]]
 
 
-def _trains_for(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
-    reaction, reactors, srcs, src_comp, src_cost, src_used, columns, chem, upstream
-) -> list[Train]:
-    """Every design for one reaction given its sources' streams (before pruning to a beam)."""
+class Row(NamedTuple):
+    """A design as the search compares it. A store looks at millions and keeps a few hundred, so the
+    Train is only made (`train`) for those that are kept."""
+
+    purity: float  # Train.robust_purity
+    unit_cost: float  # Train.unit_cost
+    n_columns: int
+    line: int  # which of the purifier's lines
+    nominal: float
+    gain: float
+    make: Callable  # (line, nominal, robust purity, gain) -> Train
+
+    def train(self) -> Train:
+        return self.make(self.line, self.nominal, self.purity, self.gain)
+
+
+def _rows_for(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
+    reaction, reactors, srcs, src_comp, src_cost, src_used, columns, chem, upstream, least=0.0
+) -> list[Row]:
+    """Every design for one reaction given its sources' streams (before pruning to a beam), except
+    those less pure than `least`."""
     shares = [round(x, 6) for x in SHARE_GRID] if len(srcs) == 2 else [1.0]
     product = next(iter(reaction.products))
     out = []
@@ -311,6 +329,7 @@ def _trains_for(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
             )
             for line in purifier.lines
         ]
+        sizes = [len(line) for line in purifier.lines]
         after: dict = {}
 
         def purities(share, reactor=reactor, purifier=purifier, after=after) -> list[tuple[float, float]]:
@@ -330,37 +349,52 @@ def _trains_for(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
                     purities(round(min(0.999, max(0.001, share + d)), 6)) for d in (-SHARE_SLOP, SHARE_SLOP)
                 ]
                 robust = [min(trio) for trio in zip(here, *off)]
-            for i, ((units, ups, configs, used), (nominal, total), (worst_purity, _t)) in enumerate(
-                zip(lines, here, robust)
-            ):
-                if total > 1e-12:
-                    out.append(
-                        Train(
-                            reaction,
-                            reactor,
-                            list(srcs),
-                            share,
-                            units,
-                            ups,
-                            configs,
-                            partial(purifier.after, i, mixed),
-                            cost_in,
-                            nominal,
-                            worst_purity,
-                            total,
-                            used,
-                            upstream,
-                        )
-                    )
+
+            def make(
+                i,
+                nominal,
+                robust_purity,
+                gain,
+                reactor=reactor,
+                lines=lines,
+                purifier=purifier,
+                share=share,
+                mixed=mixed,
+                cost_in=cost_in,
+            ) -> Train:
+                units, ups, configs, used = lines[i]
+                left = partial(purifier.after, i, mixed)
+                return Train(
+                    reaction,
+                    reactor,
+                    list(srcs),
+                    share,
+                    units,
+                    ups,
+                    configs,
+                    left,
+                    cost_in,
+                    nominal,
+                    robust_purity,
+                    gain,
+                    used,
+                    upstream,
+                )
+
+            spent = cost_in.total()
+            for i, (n, (nominal, total), (worst_purity, _t)) in enumerate(zip(sizes, here, robust)):
+                if total > 1e-12 and worst_purity >= least:
+                    cost = spent / total / nominal if nominal > 1e-9 else math.inf
+                    out.append(Row(worst_purity, cost, n, i, nominal, total, make))
     return out
 
 
-def _beam(trains: list[Train], width: int = BEAM) -> list[Train]:
+def _beam(rows: list[Row], width: int = BEAM) -> list[Row]:
     """Keep the Pareto front on (purity up, feed per gallon of product down), thinned to `width`
     evenly by purity."""
-    trains = sorted(trains, key=lambda t: (-t.purity, t.unit_cost))
+    rows = sorted(rows, key=lambda t: (-t.purity, t.unit_cost))
     front, best_cost = [], math.inf
-    for t in trains:
+    for t in rows:
         if t.unit_cost < best_cost - 1e-9:
             front.append(t)
             best_cost = t.unit_cost
@@ -433,14 +467,29 @@ def solve(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
                 upstream.update(t.upstream)
                 upstream[s] = t
         used = frozenset(c for t in chosen.values() for c in t.columns)
-        cands = _trains_for(r, reactors[r], srcs, src_comp, src_cost, [used], columns, chem, upstream)
-        order = ordered.get(next(iter(r.products)))
-        if order is None:
+        order = ordered.get(r.product)
+        least = order.purity + PURITY_MARGIN if order is not None else 0.0
+        rows = _rows_for(
+            r,
+            reactors[r],
+            srcs,
+            src_comp,
+            src_cost,
+            [used],
+            columns,
+            chem,
+            upstream,
+            least if strict else 0.0,
+        )
+        return [row.train() for row in _promising(rows, None if order is None else least)]
+
+    def _promising(cands: list[Row], least: float | None) -> list[Row]:
+        if least is None:
             return _with_frugal(_beam(cands, BRANCH), cands)
         # An ordered product: only designs that meet its spec go on (its stream feeds both its
         # outlet and its consumers), the cheapest first, then the purest. If none does, the
         # purest tries, so the plan can say how close it gets.
-        good = [t for t in cands if t.purity >= order.purity + PURITY_MARGIN]
+        good = [t for t in cands if t.purity >= least]
         if not good:
             return _beam(cands, 2)
         cheap = sorted(good, key=lambda t: t.unit_cost)[:BRANCH]
@@ -449,12 +498,12 @@ def solve(  # noqa: C901 - complexity debt, see CONTRIBUTING.md
             good,
         )
 
-    def _with_frugal(options: list[Train], pool: list[Train]) -> list[Train]:
+    def _with_frugal(options: list[Row], pool: list[Row]) -> list[Row]:
         """Add the purest design for each number of columns, so a design that leaves columns
         free for the reactions downstream is always explored (the purest ones grab them all)."""
         by_n: dict = {}
         for t in pool:
-            n = len(t.columns)
+            n = t.n_columns
             if n not in by_n or (t.purity, -t.unit_cost) > (by_n[n].purity, -by_n[n].unit_cost):
                 by_n[n] = t
         extra = [by_n[n] for n in sorted(by_n) if by_n[n] not in options]
